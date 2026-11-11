@@ -16,6 +16,7 @@
 #include "features/dec/re_dc_print.h"
 #include "features/dec/re_decompile.h"
 #include "features/flow/re_names.h"
+#include "features/golang/abi/re_gopat.h"
 #include "utils/json/re_json.h"
 #include "utils/text/re_strbuf.h"
 #include "cli/cmds/re_prep.h"
@@ -190,7 +191,14 @@ static void write_decomp(re_ctx_t *ctx, re_span_t img, re_pe_t *pe, re_code_t *c
     re_jw_ku64(&w, "vtable_slots_named", nm->n_slots);
     re_jw_ku64(&w, "virtual_calls", nm->n_vcalls);
     re_jw_ku64(&w, "eh_scopes", nm->n_scopes);
-    re_jw_kstr(&w, "source", re_str(text->p ? text->p : ""));
+    re_str_t src = re_str(text->p ? text->p : "");
+    re_strbuf_t pol;
+    if (re_str_eq_cstr(fn->module, "go")) {
+        re_strbuf_init(&pol, ctx->arena);
+        if (re_go_polish(src, false, &pol) && pol.p)
+            src = re_str(pol.p);
+    }
+    re_jw_kstr(&w, "source", src);
     write_map(&w, sites, xs);
     write_refs(&w, "callers", xs, ctx->arena, fn->va, fn->size, true);
     write_refs(&w, "callees", xs, ctx->arena, fn->va, fn->size, false);

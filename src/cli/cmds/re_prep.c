@@ -102,6 +102,7 @@ static size_t name_from_image(re_ctx_t *ctx, re_code_t *code, re_fscan_t *scan) 
                         re_code_pe(code) ? code->base + re_code_pe(code)->entry_rva : code->base,
                         ctx->arena, &syms, &info))
         return 0;
+    re_go_seed(scan, &syms, hi, ctx->arena);
     return re_symbols_apply(scan, &syms);
 }
 

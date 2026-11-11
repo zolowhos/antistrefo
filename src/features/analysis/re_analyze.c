@@ -10,6 +10,7 @@
 #include "features/code/re_func.h"
 #include "features/code/re_seeds.h"
 #include "features/data/re_vtable.h"
+#include "features/golang/re_go_wire.h"
 #include "features/pe/re_format.h"
 #include "utils/sys/re_err.h"
 #include "utils/sys/re_time.h"
@@ -123,11 +124,23 @@ static void run_symbols(re_analysis_t *an, re_arena_t *a, re_pass_stat_t *st) {
         return;
     }
     re_code_window(&an->code, &lo, &hi);
-    if (!re_gopath_scan(an->file.whole, lo, hi, an->pe.image_base + an->pe.entry_rva, a,
-                        &an->gosyms, &an->go)) {
-        st->skip = RE_PASS_SKIP_EMPTY; // no such table, which is the common case
-        return;
+    {
+        re_go_t opened;
+        uint64_t entry = an->image.entry_va;
+        bool got = false;
+        if (!entry && an->has_pe)
+            entry = an->pe.image_base + an->pe.entry_rva;
+        if (an->image.kind != RE_IMAGE_NONE)
+            got = re_go_wire_open(&an->image, lo, hi, entry, a, &opened);
+        if (got) {
+            an->gosyms = opened.syms;
+            an->go = opened.info;
+        } else if (!re_gopath_scan(an->file.whole, lo, hi, entry, a, &an->gosyms, &an->go)) {
+            st->skip = RE_PASS_SKIP_EMPTY;
+            return;
+        }
     }
+    re_go_seed(&an->scan, &an->gosyms, hi, a);
     an->go_named = re_symbols_apply(&an->scan, &an->gosyms);
     st->count = an->go_named;
     finished(st);
