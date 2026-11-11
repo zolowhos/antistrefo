@@ -166,6 +166,7 @@ bool x64_lower2(const re_insn_t *in, re_ir_func_t *f, re_arena_t *a);
 bool x64_lower2_map1(const re_insn_t *in, re_ir_func_t *f, re_arena_t *a);
 bool x64_lower3_map0(const re_insn_t *in, re_ir_func_t *f, re_arena_t *a);
 bool x64_lower_simd(const re_insn_t *in, re_ir_func_t *f, re_arena_t *a);
+bool x64_lower_gap(const re_insn_t *in, re_ir_func_t *f, re_arena_t *a);
 bool x64_ld_read_rm(re_ir_func_t *f, re_arena_t *a, const re_insn_t *in, uint16_t size,
                     re_varnode_t *out);
 bool x64_ld_form2(re_ir_func_t *f, re_arena_t *a, re_op_kind_t kind, re_varnode_t dst,

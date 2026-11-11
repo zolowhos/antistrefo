@@ -480,7 +480,7 @@ static bool lower_one(const re_insn_t *in, re_ir_func_t *f, re_arena_t *a) {
 size_t x64_lower(const re_insn_t *in, re_ir_func_t *f, re_arena_t *a) {
     size_t before = ops_in(f);
     size_t after;
-    if (!lower_one(in, f, a))
+    if (!lower_one(in, f, a) && !x64_lower_gap(in, f, a))
         return 0;
     after = ops_in(f);
     // Stamp every op with the instruction it came from, so an annotation, a

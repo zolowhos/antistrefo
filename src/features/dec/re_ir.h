@@ -97,6 +97,7 @@ typedef enum {
     RE_OP_FCAST,      // out := in0 converted between integer and float
     RE_OP_MEMCPY,     // memcpy(in0, in1, in2): a rep move, not a C call
     RE_OP_MEMSET,     // memset(in0, in1, in2): a rep store, not a C call
+    RE_OP_CMPXCHG,    // compare in0 with in1, write in2 into in1 when equal
     RE_OP_NOP,        // an instruction the arch knows and nothing else does
 // Set in a CONST op's extra field when the constant exists only to be an operand of a
 // later op. The emitter uses it to decide between printing the value inline, which is
