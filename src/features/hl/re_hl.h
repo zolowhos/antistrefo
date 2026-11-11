@@ -13,6 +13,7 @@ extern "C" {
 #include "features/dec/re_ir.h"
 #include "utils/mem/re_arena.h"
 #include "utils/mem/re_vec.h"
+#include "utils/text/re_strbuf.h"
 
 // Reserved for the C++ emitter. The C printer does not emit them yet.
 typedef enum {
@@ -85,6 +86,35 @@ typedef struct {
 
 // Loops and switches from the CFG. A branch that is neither is a goto.
 bool re_hl_structure(const re_ir_func_t *f, re_vec_t *regions, re_arena_t *a);
+
+typedef enum {
+    RE_HL_AST_LOCAL = 1,
+    RE_HL_AST_FIELD,
+    RE_HL_AST_CALL,
+    RE_HL_AST_RET,
+    RE_HL_AST_STORE,
+} re_hl_ast_k_t;
+
+typedef struct {
+    uint8_t kind;
+    const char *a;
+    const char *b;
+    int64_t val;
+    uint64_t addr;
+} re_hl_node_t;
+
+typedef struct {
+    uint32_t off;
+    uint32_t n;
+    uint64_t addr;
+    uint8_t kind;
+} re_hl_tok_t;
+
+bool re_hl_print(const re_hl_node_t *nodes, size_t n, re_strbuf_t *out, re_vec_t *toks,
+                 re_arena_t *a);
+
+// The printed return and store match the IR ops on the same inputs.
+bool re_hl_agree(const re_ir_func_t *f, const char *text);
 #ifdef __cplusplus
 }
 #endif
