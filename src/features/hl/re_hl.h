@@ -69,6 +69,22 @@ typedef struct {
 } re_hl_name_t;
 
 bool re_hl_leave(re_ir_func_t *f, re_vec_t *names, re_arena_t *a);
+
+typedef enum {
+    RE_HL_RG_LOOP = 1,
+    RE_HL_RG_SWITCH,
+    RE_HL_RG_GOTO,
+} re_hl_rg_t;
+
+typedef struct {
+    uint8_t kind;
+    int64_t cond;
+    int64_t cases[4];
+    uint32_t n_cases;
+} re_hl_region_t;
+
+// Loops and switches from the CFG. A branch that is neither is a goto.
+bool re_hl_structure(const re_ir_func_t *f, re_vec_t *regions, re_arena_t *a);
 #ifdef __cplusplus
 }
 #endif
