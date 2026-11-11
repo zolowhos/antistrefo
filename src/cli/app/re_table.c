@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "cli/app/re_shell.h"
+#include "cli/cmds/edit/re_config_cmd.h"
 #include "cli/cmds/re_analyze_cmd.h"
 #include "cli/cmds/re_cmds.h"
 #include "cli/cmds/re_cmds3.h"
@@ -180,6 +181,8 @@ static const re_cmd_t kCommands[] = {
      re_cmd_delete_stack_frame_variable, false, false, true},
     {"get_xrefs_to_field", "unsupported: no struct fields", "get_xrefs_to_field",
      re_cmd_get_xrefs_to_field, false, false, true},
+    {"config", "read or change the user config file", "config list|get|set [key] [value]",
+     re_cmd_config, false, false, true},
     {"mcp", "run the MCP server over stdio (or --attach to a gui side channel)", "mcp", NULL, false,
      false, false},
     {"help", "list commands", "help", NULL, false, false, false},

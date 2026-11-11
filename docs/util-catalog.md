@@ -65,6 +65,7 @@ and the helper will be needed twice or loops over bytes, add it here first.
 |---|---|---|
 | `re_thread_*`, `re_atomic_*` | one worker thread, join, CPU count, a lock free 64-bit cell | `re_thread.h` |
 | `re_fsave_*` | temp file stream, header patch, atomic replace, in-place patch | `re_fsave.h` |
+| `re_config_*` | user config.json: known fields plus unknown keys kept on write | `re_config.h` |
 
 ## Aggregator
 

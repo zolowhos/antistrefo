@@ -22,6 +22,7 @@ extern "C" {
 #include "utils/mem/re_map.h"
 #include "utils/mem/re_set.h"
 #include "utils/mem/re_vec.h"
+#include "utils/sys/re_config.h"
 #include "utils/sys/re_entropy.h"
 #include "utils/sys/re_err.h"
 #include "utils/sys/re_fsave.h"
