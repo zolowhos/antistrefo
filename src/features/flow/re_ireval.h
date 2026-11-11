@@ -22,6 +22,10 @@ extern "C" {
 typedef struct {
     uint64_t regs[16];
     bool known[16];
+    uint64_t xmm[16][2]; // low and high half of xmm0..xmm15
+    bool xmm_known[16];
+    uint64_t flags[RE_FLAG_COUNT];
+    bool flag_known[RE_FLAG_COUNT];
     uint64_t waddr[RE_IR_WRITES];
     uint64_t wval[RE_IR_WRITES];
     uint8_t wsize[RE_IR_WRITES];

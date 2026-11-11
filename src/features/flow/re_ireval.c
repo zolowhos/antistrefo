@@ -6,10 +6,18 @@
 
 #include <string.h>
 
+#define EV_SLOT 256u
+
 typedef struct {
     re_ireval_t *e;
     const re_code_t *c;
     uint64_t pc;
+    uint64_t cval[EV_SLOT];
+    uint64_t uval[EV_SLOT];
+    bool cknown[EV_SLOT];
+    bool uknown[EV_SLOT];
+    uint64_t a, b, cbit, res;
+    uint16_t bits;
     bool taken; // a conditional branch decided its direction
     bool go;    // the direction it decided
 } ev_t;
@@ -23,8 +31,30 @@ static bool reg_of(const re_varnode_t *v, unsigned *r) {
 
 static bool value_of(const ev_t *x, const re_varnode_t *v, const re_ir_op_t *op, uint64_t *dst) {
     unsigned r;
+    (void)op;
     if (v->space == RE_SPACE_CONST) {
-        *dst = (uint64_t)op->const_val;
+        if (v->offset >= EV_SLOT || !x->cknown[v->offset])
+            return false;
+        *dst = x->cval[v->offset];
+        return true;
+    }
+    if (v->space == RE_SPACE_UNIQUE) {
+        if (v->offset >= EV_SLOT || !x->uknown[v->offset])
+            return false;
+        *dst = x->uval[v->offset];
+        return true;
+    }
+    if (v->space == RE_SPACE_FLAG) {
+        if (v->offset >= RE_FLAG_COUNT || !x->e->flag_known[v->offset])
+            return false;
+        *dst = x->e->flags[v->offset];
+        return true;
+    }
+    if (v->space == RE_SPACE_REG && v->offset >= 128u && v->offset < 144u) {
+        unsigned i = v->offset - 128u;
+        if (!x->e->xmm_known[i])
+            return false;
+        *dst = x->e->xmm[i][0];
         return true;
     }
     if (!reg_of(v, &r) || !x->e->known[r])
@@ -42,6 +72,31 @@ static void set_reg(ev_t *x, const re_varnode_t *v, uint64_t val, bool known) {
     x->e->known[r] = known;
     if (known)
         x->e->regs[r] = v->size >= 4u ? (val & mask) : ((x->e->regs[r] & ~mask) | (val & mask));
+}
+
+static void set_dest(ev_t *x, const re_varnode_t *v, uint64_t val, bool known) {
+    if (v->space == RE_SPACE_UNIQUE && v->offset < EV_SLOT) {
+        x->uknown[v->offset] = known;
+        if (known)
+            x->uval[v->offset] = val;
+        return;
+    }
+    if (v->space == RE_SPACE_FLAG && v->offset < RE_FLAG_COUNT) {
+        x->e->flag_known[v->offset] = known;
+        if (known)
+            x->e->flags[v->offset] = val & 1u;
+        return;
+    }
+    if (v->space == RE_SPACE_REG && v->offset >= 128u && v->offset < 144u) {
+        unsigned i = v->offset - 128u;
+        x->e->xmm_known[i] = known;
+        if (known) {
+            x->e->xmm[i][0] = val;
+            x->e->xmm[i][1] = 0;
+        }
+        return;
+    }
+    set_reg(x, v, val, known);
 }
 
 static uint64_t bin(re_op_kind_t op, uint64_t lhs, uint64_t rhs, uint16_t bits) {
@@ -124,31 +179,148 @@ static void do_load(ev_t *x, const re_ir_op_t *op) {
     uint64_t addr = 0;
     uint64_t val = 0;
     bool ok = value_of(x, &op->in[0], op, &addr) && read_mem(x, addr, &val, op->out.size);
-    set_reg(x, &op->out, val, ok);
+    set_dest(x, &op->out, val, ok);
 }
 
 static void do_store(ev_t *x, const re_ir_op_t *op) {
     uint64_t addr = 0;
     uint64_t val = 0;
-    if (value_of(x, &op->in[0], op, &addr) && value_of(x, &op->in[1], op, &val))
-        write_mem(x, addr, val, op->in[1].size ? op->in[1].size : 8u);
+    const re_varnode_t *where = op->in[2].size != 0u ? &op->in[2] : &op->in[0];
+    uint16_t sz =
+        op->in[0].space == RE_SPACE_HEAP && op->in[0].size != 0u ? op->in[0].size : op->in[1].size;
+    if (value_of(x, where, op, &addr) && value_of(x, &op->in[1], op, &val))
+        write_mem(x, addr, val, sz ? sz : 8u);
+}
+
+static uint64_t mask_of(uint16_t bits) {
+    return bits >= 64u ? ~0ull : ((1ull << bits) - 1u);
+}
+
+static void flag_set(ev_t *x, unsigned f, bool bit) {
+    if (f >= RE_FLAG_COUNT)
+        return;
+    x->e->flags[f] = bit ? 1u : 0u;
+    x->e->flag_known[f] = true;
+}
+
+static void flags_zs(ev_t *x, uint64_t res, uint16_t bits) {
+    uint64_t mask = mask_of(bits);
+    flag_set(x, RE_FLAG_ZF, (res & mask) == 0u);
+    flag_set(x, RE_FLAG_SF, bits != 0u && ((res & mask) >> (bits - 1u)) != 0u);
+}
+
+static bool signed_of(uint64_t a, uint64_t b, uint64_t c, uint64_t res, uint16_t bits, bool sub) {
+    int64_t sa;
+    int64_t sb;
+    int64_t sr;
+    int64_t got;
+    if (bits == 0u || bits > 64u)
+        return false;
+    if (bits == 64u) {
+        uint64_t sign = 1ull << 63;
+        return sub ? ((a ^ b) & (a ^ res) & sign) != 0u : ((~(a ^ b) & (a ^ res)) & sign) != 0u;
+    }
+    sa = (int64_t)(a << (64u - bits)) >> (64u - bits);
+    sb = (int64_t)(b << (64u - bits)) >> (64u - bits);
+    sr = sub ? sa - sb - (int64_t)c : sa + sb + (int64_t)c;
+    got = (int64_t)(res << (64u - bits)) >> (64u - bits);
+    return sr != got;
+}
+
+static void flags_arith(ev_t *x, bool sub) {
+    uint16_t bits = x->bits;
+    uint64_t mask = mask_of(bits);
+    uint64_t a = x->a & mask;
+    uint64_t b = x->b & mask;
+    uint64_t c = x->cbit & 1u;
+    uint64_t res = x->res & mask;
+    bool cf;
+    flags_zs(x, res, bits);
+    if (bits == 0u)
+        return;
+    if (!sub)
+        cf = bits >= 64u ? ((a + b) < a || (a + b + c) < (a + b)) : (a + b + c) > mask;
+    else
+        cf = a < b || (a - b) < c;
+    flag_set(x, RE_FLAG_CF, cf);
+    flag_set(x, RE_FLAG_OF, signed_of(a, b, c, res, bits, sub));
+}
+
+static uint64_t with_carry(re_op_kind_t op, uint64_t a, uint64_t b, uint64_t c, uint16_t bits) {
+    uint64_t r = bin(op, a, b, bits);
+    if (c == 0u)
+        return r & mask_of(bits);
+    if (op == RE_OP_INTADD)
+        return (r + (c & 1u)) & mask_of(bits);
+    return (r - (c & 1u)) & mask_of(bits);
 }
 
 static void do_bin(ev_t *x, const re_ir_op_t *op) {
     uint64_t a = 0;
     uint64_t b = 0;
+    uint64_t c = 0;
+    uint16_t bits = (uint16_t)(op->out.size * 8u);
+    bool use_c = (op->op == RE_OP_INTADD || op->op == RE_OP_INTSUB) && op->in[2].size != 0u;
     bool ok = value_of(x, &op->in[0], op, &a) && value_of(x, &op->in[1], op, &b);
-    set_reg(x, &op->out, ok ? bin(op->op, a, b, (uint16_t)(op->out.size * 8u)) : 0u, ok);
+    if (use_c)
+        ok = ok && value_of(x, &op->in[2], op, &c);
+    if (!ok) {
+        set_dest(x, &op->out, 0, false);
+        return;
+    }
+    x->a = a;
+    x->b = b;
+    x->cbit = use_c ? (c & 1u) : 0u;
+    x->bits = bits;
+    x->res = with_carry(op->op, a, b, x->cbit, bits);
+    set_dest(x, &op->out, x->res, true);
+}
+
+static void do_cmp(ev_t *x, const re_ir_op_t *op) {
+    uint64_t a = 0;
+    uint64_t b = 0;
+    uint16_t bits;
+    if (op->extra == RE_SETF_ADD || op->extra == RE_SETF_SUB) {
+        flags_arith(x, op->extra == RE_SETF_SUB);
+        return;
+    }
+    if (op->extra == RE_SETF_INCDEC) {
+        flags_zs(x, x->res, x->bits);
+        return;
+    }
+    if (!value_of(x, &op->in[0], op, &a) || !value_of(x, &op->in[1], op, &b))
+        return;
+    bits = op->in[0].size ? (uint16_t)(op->in[0].size * 8u) : 64u;
+    if (op->extra == RE_SETF_TEST) {
+        flags_zs(x, a & b, bits);
+        flag_set(x, RE_FLAG_CF, false);
+        flag_set(x, RE_FLAG_OF, false);
+        return;
+    }
+    x->a = a;
+    x->b = b;
+    x->cbit = 0;
+    x->bits = bits;
+    x->res = (a - b) & mask_of(bits);
+    flags_arith(x, true);
 }
 
 static void step_op(ev_t *x, const re_ir_op_t *op) {
     uint64_t v = 0;
     switch (op->op) {
         case RE_OP_CONST:
-            set_reg(x, &op->out, (uint64_t)op->const_val, true);
+            if (op->out.space == RE_SPACE_CONST && op->out.offset < EV_SLOT) {
+                x->cval[op->out.offset] = (uint64_t)op->const_val;
+                x->cknown[op->out.offset] = true;
+            }
+            set_dest(x, &op->out, (uint64_t)op->const_val, true);
             break;
         case RE_OP_VAR:
-            set_reg(x, &op->out, v, value_of(x, &op->in[0], op, &v));
+        case RE_OP_FCAST:
+            set_dest(x, &op->out, v, value_of(x, &op->in[0], op, &v));
+            break;
+        case RE_OP_CMP:
+            do_cmp(x, op);
             break;
         case RE_OP_LOAD:
             do_load(x, op);
@@ -169,14 +341,14 @@ static void step_op(ev_t *x, const re_ir_op_t *op) {
             do_bin(x, op);
             break;
         case RE_OP_BITNOT:
-            set_reg(x, &op->out, value_of(x, &op->in[0], op, &v) ? ~v : 0u,
-                    value_of(x, &op->in[0], op, &v));
+            set_dest(x, &op->out, value_of(x, &op->in[0], op, &v) ? ~v : 0u,
+                     value_of(x, &op->in[0], op, &v));
             break;
         case RE_OP_NOP:
             break;
         default:
             if (op->out.space == RE_SPACE_REG)
-                set_reg(x, &op->out, 0, false); // an op this evaluator does not model
+                set_dest(x, &op->out, 0, false); // an op this evaluator does not model
             break;
     }
 }
