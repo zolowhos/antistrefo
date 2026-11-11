@@ -44,6 +44,7 @@ __pycache__/
 # local sigdb and test scratch
 /sigdb/
 /scratch/
+/scripts/corpus/out/
 
 # local agent tooling; the rule gate reads tracked files only
 /.freebuff/

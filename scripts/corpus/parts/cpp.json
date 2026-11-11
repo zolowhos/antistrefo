@@ -1,0 +1,34 @@
+# cpp.json - the C and C++ build matrix for the corpus runner.
+# Module: tool (JSON).
+# Owns: the samples, the flag sets, and the stripped and unstripped twins.
+# Depends: runner.py. A missing compiler is listed and skipped.
+{
+  "name": "cpp",
+  "samples": [
+    {"name": "tiny_c", "src": "scripts/corpus/samples/tiny.c", "lang": "c"},
+    {"name": "tiny_cpp", "src": "scripts/corpus/samples/tiny.cpp", "lang": "cpp"},
+    {"name": "driver", "src": "scripts/corpus/samples/driver.c", "lang": "c"}
+  ],
+  "flags": [
+    {"name": "O0", "gnu": ["-O0"], "msvc": ["/Od"]},
+    {"name": "O2", "gnu": ["-O2"], "msvc": ["/O2"]},
+    {"name": "Os", "gnu": ["-Os"], "msvc": ["/Os"]},
+    {"name": "lto", "gnu": ["-O2", "-flto"], "msvc": ["/O2", "/GL"]}
+  ],
+  "variants": [
+    {"name": "plain", "gnu": [], "msvc": []},
+    {
+      "name": "rtti_exc",
+      "lang": "cpp",
+      "gnu": ["-frtti", "-fexceptions"],
+      "msvc": ["/GR", "/EHsc"]
+    },
+    {
+      "name": "no_rtti",
+      "lang": "cpp",
+      "gnu": ["-fno-rtti", "-fno-exceptions"],
+      "msvc": ["/GR-", "/EHs-c-"]
+    }
+  ],
+  "strip": ["unstripped", "stripped"]
+}
