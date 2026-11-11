@@ -19,6 +19,7 @@ and the helper will be needed twice or loops over bytes, add it here first.
 | `re_json_*` | the streaming JSON writer, the only sanctioned stdout writer | `re_json.h` |
 | `re_strbuf_*` | growable buffer, `put_u64`, `put_hex64`, `appendf` | `re_strbuf.h` |
 | `re_str_*` | `eq`, `icmp`, `find`, `rfind`, `trim`, `split`, `join` | `re_str.h` |
+| `re_utf8_ok` | well-formed UTF-8 over a sized span, rejects overlong sequences | `re_utf8.h` |
 | `re_fmt_*` | signed ints, arbitrary base, column padding, byte sizes | `re_fmt.h` |
 | `re_hex_*` | encode, decode with separators, nibble table | `re_hex.h` |
 | `re_entropy_*` | Shannon entropy over a span, for packer detection | `re_entropy.h` |

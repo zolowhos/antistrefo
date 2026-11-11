@@ -470,9 +470,10 @@ re_test(drv)
 re_test(flirtcrt)
 re_test(user)
 re_test(go)
+re_test(rust)
 set_tests_properties(flirtcrt PROPERTIES
     ENVIRONMENT "RE_FLIRT=${CMAKE_SOURCE_DIR}/scripts/flirt/crt.sig")
-set_tests_properties(eh cxx PROPERTIES
+set_tests_properties(eh cxx rust PROPERTIES
     ENVIRONMENT "RE_FIXTURES=${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
 add_test(NAME engine_elf
     COMMAND antistrefo decompile ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/elf_syms.bin --engine new)

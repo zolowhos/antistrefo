@@ -1,0 +1,21 @@
+# rust.json - rustc matrix the corpus runner lists and does not install.
+# Module: tool (JSON).
+# Owns: versions, targets, opt, LTO, panic, and strip. Empty samples do not build.
+# Depends: runner.py. A missing toolchain is a skip. Scorecard waits on the runner.
+{
+  "name": "rust",
+  "samples": [],
+  "flags": [],
+  "variants": [],
+  "strip": ["unstripped", "stripped"],
+  "rustc": ["1.60", "1.70", "1.75", "1.80", "stable"],
+  "targets": [
+    "x86_64-pc-windows-msvc",
+    "x86_64-pc-windows-gnu",
+    "x86_64-unknown-linux-gnu"
+  ],
+  "opt": ["0", "2", "3", "s"],
+  "lto": [false, true],
+  "panic": ["abort", "unwind"],
+  "scorecard": ["functions", "names", "panic_locations", "strings", "prototypes", "gotos"]
+}
