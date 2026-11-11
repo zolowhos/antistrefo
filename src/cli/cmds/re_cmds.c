@@ -10,11 +10,13 @@
 #include "features/data/re_triage.h"
 #include "features/image/re_image.h"
 #include "features/meta/re_features.h"
+#include "features/pdb/re_pdb.h"
 #include "features/pe/re_format.h"
 #include "features/pe/re_pe.h"
 #include "utils/algo/re_hash.h"
 #include "utils/json/re_json.h"
 #include "utils/mem/re_buf.h"
+#include "utils/sys/re_config.h"
 #include "utils/text/re_fmt.h"
 #include "utils/text/re_hex.h"
 #include "utils/text/re_text.h"
@@ -92,6 +94,29 @@ static void finish(re_ctx_t *ctx, re_jw_t *w, re_loaded_t *l) {
     re_jw_flush(w, re_ctx_out(ctx));
 }
 
+static void emit_info_pdb(re_ctx_t *ctx, re_jw_t *w, const char *path, re_span_t img) {
+    re_image_t im;
+    re_pdb_t pdb;
+    re_pdb_where_t where;
+    re_config_t cfg;
+    char cpath[1024];
+    memset(&im, 0, sizeof(im));
+    memset(&where, 0, sizeof(where));
+    re_pdb_init(&pdb);
+    re_config_init(&cfg);
+    if (re_config_default_path(cpath, sizeof(cpath)))
+        re_config_load(&cfg, cpath, ctx->arena);
+    if (re_image_open(img, ctx->arena, &im) != RE_OK) {
+        pdb.status = RE_PDB_NOT_FOUND;
+        re_pdb_emit(w, &pdb);
+        return;
+    }
+    where.binary_path = path;
+    where.cfg = &cfg;
+    re_pdb_load(&where, &im, ctx->arena, &pdb);
+    re_pdb_emit(w, &pdb);
+}
+
 int re_cmd_info(re_ctx_t *ctx, const char *path, int argc, char **argv) {
     (void)argc;
     (void)argv;
@@ -127,6 +152,7 @@ int re_cmd_info(re_ctx_t *ctx, const char *path, int argc, char **argv) {
             re_jw_cstr(&w, f);
     }
     re_jw_arr_end(&w);
+    emit_info_pdb(ctx, &w, path, l.img);
     finish(ctx, &w, &l);
     unload(&l);
     return 0;

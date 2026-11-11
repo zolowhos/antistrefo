@@ -425,6 +425,17 @@ endif()
 add_test(NAME toolchain COMMAND re_test_tc)
 
 # Large sparse PE: map+idle open must not retain a second full-file arena copy.
+add_executable(re_test_pdb test_pdb.c)
+target_link_libraries(re_test_pdb PRIVATE re_core re_utils re_flags)
+if(MSVC)
+    set_property(TARGET re_test_pdb
+        PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    target_compile_definitions(re_test_pdb PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+add_test(NAME pdb COMMAND re_test_pdb)
+set_tests_properties(pdb PROPERTIES
+    ENVIRONMENT "RE_FIXTURES=${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
+
 add_executable(re_test_large_mem test_large_mem.c)
 target_link_libraries(re_test_large_mem PRIVATE re_core re_utils re_flags)
 if(MSVC)
