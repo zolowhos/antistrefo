@@ -447,33 +447,20 @@ add_test(NAME unwind COMMAND re_test_unwind)
 set_tests_properties(unwind PROPERTIES
     ENVIRONMENT "RE_FIXTURES=${CMAKE_CURRENT_SOURCE_DIR}/fixtures;RE_UW_CORPUS=${CMAKE_SOURCE_DIR}/scripts/corpus/out/cpp/tiny_c_gcc_O0_plain_unstripped.exe")
 
-add_executable(re_test_ireval test_ireval.c)
-target_link_libraries(re_test_ireval PRIVATE re_core re_utils re_flags)
-if(MSVC)
-    set_property(TARGET re_test_ireval
-        PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-    target_compile_definitions(re_test_ireval PRIVATE _CRT_SECURE_NO_WARNINGS)
-endif()
-add_test(NAME ireval COMMAND re_test_ireval)
-
-add_executable(re_test_hl test_hl.c)
-target_link_libraries(re_test_hl PRIVATE re_core re_utils re_flags)
-if(MSVC)
-    set_property(TARGET re_test_hl
-        PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-    target_compile_definitions(re_test_hl PRIVATE _CRT_SECURE_NO_WARNINGS)
-endif()
-add_test(NAME hl COMMAND re_test_hl)
-
-add_executable(re_test_sum test_sum.c)
-target_link_libraries(re_test_sum PRIVATE re_core re_utils re_flags)
-if(MSVC)
-    set_property(TARGET re_test_sum
-        PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-    target_compile_definitions(re_test_sum PRIVATE _CRT_SECURE_NO_WARNINGS)
-endif()
-add_test(NAME sum COMMAND re_test_sum)
-
+function(re_test name)
+    add_executable(re_test_${name} test_${name}.c)
+    target_link_libraries(re_test_${name} PRIVATE re_core re_utils re_flags)
+    if(MSVC)
+        set_property(TARGET re_test_${name}
+            PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+        target_compile_definitions(re_test_${name} PRIVATE _CRT_SECURE_NO_WARNINGS)
+    endif()
+    add_test(NAME ${name} COMMAND re_test_${name})
+endfunction()
+re_test(ireval)
+re_test(hl)
+re_test(sum)
+re_test(var)
 add_executable(re_test_large_mem test_large_mem.c)
 target_link_libraries(re_test_large_mem PRIVATE re_core re_utils re_flags)
 if(MSVC)

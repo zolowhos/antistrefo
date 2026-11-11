@@ -59,6 +59,16 @@ void re_hl_cache_init(re_hl_cache_t *c);
 
 // Callees before callers. A function already in the cache is reused.
 bool re_hl_sums(re_ir_func_t **fns, size_t n, re_hl_cache_t *c, re_arena_t *a);
+
+// One variable after SSA. A stack slot is keyed by its offset. A phi web shares
+// one id. An offset no instruction addresses is absent.
+typedef struct {
+    uint8_t space;
+    uint16_t offset;
+    uint32_t id;
+} re_hl_name_t;
+
+bool re_hl_leave(re_ir_func_t *f, re_vec_t *names, re_arena_t *a);
 #ifdef __cplusplus
 }
 #endif
