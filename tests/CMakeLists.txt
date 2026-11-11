@@ -456,6 +456,15 @@ if(MSVC)
 endif()
 add_test(NAME ireval COMMAND re_test_ireval)
 
+add_executable(re_test_hl test_hl.c)
+target_link_libraries(re_test_hl PRIVATE re_core re_utils re_flags)
+if(MSVC)
+    set_property(TARGET re_test_hl
+        PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    target_compile_definitions(re_test_hl PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+add_test(NAME hl COMMAND re_test_hl)
+
 add_executable(re_test_large_mem test_large_mem.c)
 target_link_libraries(re_test_large_mem PRIVATE re_core re_utils re_flags)
 if(MSVC)
