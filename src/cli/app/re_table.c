@@ -8,6 +8,7 @@
 
 #include "cli/app/re_shell.h"
 #include "cli/cmds/edit/re_config_cmd.h"
+#include "cli/cmds/edit/re_tc_cmd.h"
 #include "cli/cmds/re_analyze_cmd.h"
 #include "cli/cmds/re_cmds.h"
 #include "cli/cmds/re_cmds3.h"
@@ -183,6 +184,8 @@ static const re_cmd_t kCommands[] = {
      re_cmd_get_xrefs_to_field, false, false, true},
     {"config", "read or change the user config file", "config list|get|set [key] [value]",
      re_cmd_config, false, false, true},
+    {"toolchain", "compiler and language evidence stated by the file", "toolchain <file>",
+     re_cmd_toolchain, true, false, true},
     {"mcp", "run the MCP server over stdio (or --attach to a gui side channel)", "mcp", NULL, false,
      false, false},
     {"help", "list commands", "help", NULL, false, false, false},
