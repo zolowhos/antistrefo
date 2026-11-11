@@ -349,6 +349,85 @@ def build_minimal_elf() -> bytes:
     return bytes(img)
 
 
+def _shdr(img: bytearray, at: int, name: int, typ: int, flags: int, addr: int, off: int,
+          size: int, link: int, entsize: int) -> None:
+    put32(img, at, name)
+    put32(img, at + 4, typ)
+    put64(img, at + 8, flags)
+    put64(img, at + 16, addr)
+    put64(img, at + 24, off)
+    put64(img, at + 32, size)
+    put32(img, at + 40, link)
+    put64(img, at + 56, entsize)
+
+
+def _eh_frame() -> bytes:
+    """One CIE (augmentation zR, absolute udata4) and one FDE covering 16 bytes."""
+    cie_body = bytes([1, ord("z"), ord("R"), 0, 1, 1, 0x10, 1, 3])
+    cie = struct.pack("<I", 0) + cie_body
+    fde = struct.pack("<III", 4, 0x401000, 16)
+    return struct.pack("<I", len(cie)) + cie + struct.pack("<I", len(fde)) + fde
+
+
+def build_elf_syms() -> bytes:
+    """ELF64 with function foo, a JUMP_SLOT for puts, and an .eh_frame range."""
+    eh = _eh_frame()
+    text = bytes([0xC3]) + bytes(15)
+    dynstr = b"\0puts\0"
+    dynsym = bytearray(48)
+    struct.pack_into("<I", dynsym, 24, 1)
+    dynsym[28] = 0x12
+    rela = struct.pack("<QQq", 0x403000, (1 << 32) | 7, 0)
+    strtab = b"\0foo\0"
+    sym = bytearray(48)
+    struct.pack_into("<IBBHQQ", sym, 24, 1, 0x12, 0, 1, 0x401000, 4)
+    names = (
+        b"\0.text\0.eh_frame\0.dynstr\0.dynsym\0.rela.plt\0.strtab\0.symtab\0.shstrtab\0"
+    )
+    file_size = 0x280 + 9 * 64
+    img = bytearray(file_size)
+    img[0:4] = b"\x7fELF"
+    img[4] = 2
+    img[5] = 1
+    img[6] = 1
+    put16(img, 16, 2)
+    put16(img, 18, 62)
+    put32(img, 20, 1)
+    put64(img, 24, 0x401000)
+    put64(img, 32, 64)
+    put64(img, 40, 0x280)
+    put16(img, 52, 64)
+    put16(img, 54, 56)
+    put16(img, 56, 1)
+    put16(img, 58, 64)
+    put16(img, 60, 9)
+    put16(img, 62, 8)
+    put32(img, 64, 1)
+    put32(img, 68, 5)
+    put64(img, 80, 0x400000)
+    put64(img, 88, 0x400000)
+    put64(img, 96, file_size)
+    put64(img, 104, file_size)
+    put64(img, 112, 0x1000)
+    img[0x100:0x110] = text
+    img[0x120 : 0x120 + len(eh)] = eh
+    img[0x160 : 0x160 + len(dynstr)] = dynstr
+    img[0x180 : 0x180 + len(dynsym)] = dynsym
+    img[0x1C0 : 0x1C0 + len(rela)] = rela
+    img[0x1E0 : 0x1E0 + len(strtab)] = strtab
+    img[0x200 : 0x200 + len(sym)] = sym
+    img[0x230 : 0x230 + len(names)] = names
+    _shdr(img, 0x2C0, 1, 1, 6, 0x401000, 0x100, 16, 0, 0)
+    _shdr(img, 0x300, 7, 1, 2, 0x402000, 0x120, len(eh), 0, 0)
+    _shdr(img, 0x340, 17, 3, 0, 0, 0x160, len(dynstr), 0, 0)
+    _shdr(img, 0x380, 25, 11, 0, 0, 0x180, 48, 3, 24)
+    _shdr(img, 0x3C0, 33, 4, 0, 0, 0x1C0, 24, 4, 24)
+    _shdr(img, 0x400, 43, 3, 0, 0, 0x1E0, len(strtab), 0, 0)
+    _shdr(img, 0x440, 51, 2, 0, 0, 0x200, 48, 6, 24)
+    _shdr(img, 0x480, 59, 3, 0, 0, 0x230, len(names), 0, 0)
+    return bytes(img)
+
+
 def try_upx(out_dir: str, clean: bytes) -> str | None:
     """If upx is installed, compress a tiny PE into packed_pe_upx.bin."""
     upx = shutil.which("upx")
@@ -394,6 +473,7 @@ def main() -> int:
     write(os.path.join(out, "packed_pe.bin"), build_packed_pe())
     write(os.path.join(out, "obfuscated_pe.bin"), build_obfuscated_pe())
     write(os.path.join(out, "minimal_elf.bin"), build_minimal_elf())
+    write(os.path.join(out, "elf_syms.bin"), build_elf_syms())
 
     upx_path = try_upx(out, build_tiny_clean_pe())
     if upx_path:

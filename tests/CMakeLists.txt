@@ -403,6 +403,8 @@ if(MSVC)
     target_compile_definitions(re_test_image PRIVATE _CRT_SECURE_NO_WARNINGS)
 endif()
 add_test(NAME image COMMAND re_test_image)
+set_tests_properties(image PROPERTIES
+    ENVIRONMENT "RE_FIXTURES=${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
 
 add_executable(re_test_config test_config.c)
 target_link_libraries(re_test_config PRIVATE re_utils re_flags)

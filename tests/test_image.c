@@ -4,6 +4,7 @@
 // Depends: re_image, re_pe fixture. Counts are not enough; the names are pinned.
 #include "re_test.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 #include "features/image/re_image.h"
@@ -153,9 +154,55 @@ static void check_coff(void) {
     re_arena_free(&a);
 }
 
+static bool fixture_path(char *dst, size_t n) {
+    const char *dir = getenv("RE_FIXTURES");
+    const char *leaf = "elf_syms.bin";
+    size_t nd;
+    size_t nl = 12;
+    if (!dir || !dir[0])
+        dir = "tests/fixtures";
+    nd = re_str(dir).n;
+    if (nd + 1 + nl + 1 > n)
+        return false;
+    memcpy(dst, dir, nd);
+    dst[nd] = '/';
+    memcpy(dst + nd + 1, leaf, nl);
+    dst[nd + 1 + nl] = '\0';
+    return true;
+}
+
+static void check_fixture(void) {
+    char path[512];
+    re_arena_t a;
+    re_file_t f;
+    re_image_t im;
+    const re_image_sym_t *s;
+    const re_image_imp_t *slot;
+    re_arena_init(&a, 65536);
+    RE_CHECK(fixture_path(path, sizeof(path)));
+    if (re_file_open(path, &a, &f) != RE_OK) {
+        RE_FAIL("elf_syms.bin missing");
+        re_arena_free(&a);
+        return;
+    }
+    RE_CHECK(re_image_open(f.whole, &a, &im) == RE_OK);
+    s = re_image_symbol_at(&im, 0x401000);
+    RE_CHECK(s && re_str_eq_cstr(s->name, "foo"));
+    RE_CHECK_EQ_U(RE_VEC_LEN(&im.bounds), 2);
+    if (RE_VEC_LEN(&im.bounds) == 2) {
+        RE_CHECK_EQ_U(RE_VEC_AT(&im.bounds, re_image_bound_t, 0).end, 0x401004);
+        RE_CHECK_EQ_U(RE_VEC_AT(&im.bounds, re_image_bound_t, 1).end, 0x401010);
+    }
+    slot = re_image_import_slot(&im, 0x403000);
+    RE_CHECK(slot && re_str_eq_cstr(slot->name, "puts"));
+    re_file_close(&f);
+    re_arena_free(&a);
+}
+
 int main(void) {
     check_min_elf();
     check_sym_elf();
     check_coff();
+    check_fixture();
     return re_test_report("image");
 }

@@ -61,10 +61,11 @@ foreach(_f IN LISTS _pes)
 endforeach()
 
 # ELF is format-corpus only; this build may refuse it cleanly (exit 5).
-set(_elf "${FIXTURES}/minimal_elf.bin")
-if(EXISTS "${_elf}")
-    set(REQUIRE_OK FALSE)
-    smoke_one(info "${_elf}")
-endif()
+foreach(_elf IN ITEMS "${FIXTURES}/minimal_elf.bin" "${FIXTURES}/elf_syms.bin")
+    if(EXISTS "${_elf}")
+        set(REQUIRE_OK FALSE)
+        smoke_one(info "${_elf}")
+    endif()
+endforeach()
 
 message(STATUS "robustness fixtures smoke passed")
