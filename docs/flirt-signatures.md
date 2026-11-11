@@ -103,6 +103,13 @@ on unrelated code would have been deleted before it was committed.
 to whichever name the linker chose; only `memcpy` is listed, and a reader whose runtime
 differs can load that runtime's patterns as a file.
 
+`scripts/gen_flirt.py` reads the CRT archives that are installed and writes
+`scripts/flirt/crt.sig`. A missing archive is a skip line. An import thunk whose
+bytes are shared, or shorter than twelve bytes, is skipped rather than named.
+The MinGW lines in that file are the opening bytes of `cabs`, `cabsf`, and
+`___chkstk_ms` from the archives on this machine. glibc is not installed, and
+the file says so.
+
 ## What is not claimed
 
 - **The CRT entries are version specific on purpose.** They were verified against the
