@@ -16,6 +16,10 @@ static int cmp_ent(const void *pa, const void *pb, void *ctx) {
     (void)ctx;
     if (a->rva != b->rva)
         return a->rva < b->rva ? -1 : 1;
+    if (a->kind != b->kind)
+        return a->kind < b->kind ? -1 : 1;
+    if (a->aux != b->aux)
+        return a->aux < b->aux ? -1 : 1;
     return 0;
 }
 
@@ -71,15 +75,21 @@ static bool parse_u32(re_str_t s, uint32_t *out) {
     return true;
 }
 
-static long find_idx(const re_alt_t *m, uint32_t rva) {
+static long find_key(const re_alt_t *m, uint8_t kind, uint32_t rva, uint32_t aux) {
+    re_alt_ent_t key;
     size_t lo = 0;
     size_t hi = RE_VEC_LEN(&m->ents);
+    memset(&key, 0, sizeof(key));
+    key.kind = kind;
+    key.rva = rva;
+    key.aux = aux;
     while (lo < hi) {
         size_t mid = lo + (hi - lo) / 2;
         const re_alt_ent_t *e = RE_VEC_PTR(&m->ents, re_alt_ent_t, mid);
-        if (rva < e->rva)
+        int c = cmp_ent(&key, e, NULL);
+        if (c < 0)
             hi = mid;
-        else if (rva > e->rva)
+        else if (c > 0)
             lo = mid + 1;
         else
             return (long)mid;
@@ -87,9 +97,13 @@ static long find_idx(const re_alt_t *m, uint32_t rva) {
     return -1;
 }
 
-const re_alt_ent_t *re_alt_find(const re_alt_t *m, uint32_t rva) {
-    long i = m ? find_idx(m, rva) : -1;
+const re_alt_ent_t *re_user_find(const re_alt_t *m, uint8_t kind, uint32_t rva, uint32_t aux) {
+    long i = m ? find_key(m, kind, rva, aux) : -1;
     return i < 0 ? NULL : RE_VEC_PTR(&m->ents, re_alt_ent_t, (size_t)i);
+}
+
+const re_alt_ent_t *re_alt_find(const re_alt_t *m, uint32_t rva) {
+    return re_user_find(m, RE_USER_RENAME, rva, 0);
 }
 
 static void erase_at(re_alt_t *m, size_t idx) {
@@ -100,24 +114,56 @@ static void erase_at(re_alt_t *m, size_t idx) {
     m->ents.len = n - 1u;
 }
 
-bool re_alt_set(re_alt_t *m, uint32_t rva, re_str_t name) {
-    long idx;
-    re_str_t trimmed;
-    re_alt_ent_t e;
-    if (!m || !m->arena)
+static bool text_ok(re_str_t n, size_t cap) {
+    if (n.n == 0 || n.n > cap)
         return false;
-    trimmed = re_str_trim(name);
-    idx = find_idx(m, rva);
-    if (trimmed.n == 0) {
+    for (size_t i = 0; i < n.n; i++) {
+        unsigned char c = (unsigned char)n.p[i];
+        if (c < 0x20u || c == 0x7fu)
+            return false;
+    }
+    return true;
+}
+
+static bool dup_text(re_alt_t *m, re_str_t n, re_str_t *out) {
+    re_str_t t = re_str_trim(n);
+    if (t.n == 0) {
+        *out = t;
+        return true;
+    }
+    t = re_strn(re_arena_strndup(m->arena, t.p, t.n), t.n);
+    if (!t.p)
+        return false;
+    *out = t;
+    return true;
+}
+
+bool re_user_set(re_alt_t *m, uint8_t kind, uint32_t rva, uint32_t aux, re_str_t name,
+                 re_str_t extra) {
+    long idx;
+    re_alt_ent_t e;
+    re_str_t nm;
+    re_str_t ex;
+    size_t cap = kind == RE_USER_RENAME ? RE_ALT_NAME_MAX : RE_USER_TEXT_MAX;
+    if (!m || !m->arena || kind > RE_USER_COMMENT)
+        return false;
+    nm = re_str_trim(name);
+    ex = re_str_trim(extra);
+    idx = find_key(m, kind, rva, aux);
+    if (nm.n == 0) {
         if (idx >= 0)
             erase_at(m, (size_t)idx);
         return true;
     }
-    if (!name_ok(trimmed))
+    if (!text_ok(nm, cap) || (ex.n && !text_ok(ex, cap)))
         return false;
+    if (kind == RE_USER_RENAME && !name_ok(nm))
+        return false;
+    memset(&e, 0, sizeof(e));
+    e.kind = kind;
     e.rva = rva;
-    e.name = re_strn(re_arena_strndup(m->arena, trimmed.p, trimmed.n), trimmed.n);
-    if (!e.name.p)
+    e.aux = aux;
+    if (!dup_text(m, nm, &e.name) || !dup_text(m, ex, &e.extra) || !e.name.p)
         return false;
     if (idx >= 0) {
         *RE_VEC_PTR(&m->ents, re_alt_ent_t, (size_t)idx) = e;
@@ -125,15 +171,14 @@ bool re_alt_set(re_alt_t *m, uint32_t rva, re_str_t name) {
     }
     if (RE_VEC_LEN(&m->ents) >= RE_ALT_MAX_ENTS)
         return false;
-    // An entry past the last one keeps the table sorted, which is how a saved table
-    // loads back, so only an out of order insert pays for the sort.
-    bool tail = RE_VEC_LEN(&m->ents) == 0 ||
-                RE_VEC_PTR(&m->ents, re_alt_ent_t, RE_VEC_LEN(&m->ents) - 1u)->rva < rva;
     if (!RE_VEC_PUSH(&m->ents, m->arena, e))
         return false;
-    if (!tail)
-        re_vec_sort(&m->ents, cmp_ent, NULL);
+    re_vec_sort(&m->ents, cmp_ent, NULL);
     return true;
+}
+
+bool re_alt_set(re_alt_t *m, uint32_t rva, re_str_t name) {
+    return re_user_set(m, RE_USER_RENAME, rva, 0, name, re_str(""));
 }
 
 static bool parse_line(re_alt_t *m, re_str_t line) {
@@ -203,6 +248,36 @@ bool re_alt_save(const re_alt_t *m, const char *bin_path) {
         }
     }
     return fclose(fp) == 0;
+}
+
+static bool kind_drops_text(uint8_t kind) {
+    return kind == RE_USER_VARTYPE || kind == RE_USER_PROTO || kind == RE_USER_STRUCT ||
+           kind == RE_USER_UNION || kind == RE_USER_ENUM;
+}
+
+bool re_user_text_stale(const re_alt_t *m, const re_xrefset_t *xs, uint64_t base,
+                        const re_func_t *f) {
+    size_t i;
+    if (!m || !f)
+        return false;
+    for (i = 0; i < RE_VEC_LEN(&m->ents); i++) {
+        const re_alt_ent_t *e = RE_VEC_PTR(&m->ents, re_alt_ent_t, i);
+        size_t n;
+        size_t k;
+        if (!kind_drops_text(e->kind))
+            continue;
+        if (e->rva == f->rva)
+            return true;
+        if (e->kind != RE_USER_PROTO || !xs)
+            continue;
+        n = re_xref_to_count(xs, base + e->rva);
+        for (k = 0; k < n; k++) {
+            const re_xref_t *x = re_xref_to_at(xs, base + e->rva, k);
+            if (x && x->from >= f->va && x->from < f->va + f->size)
+                return true;
+        }
+    }
+    return false;
 }
 
 size_t re_alt_apply(re_fscan_t *scan, const re_alt_t *m) {

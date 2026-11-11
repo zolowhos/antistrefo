@@ -30,7 +30,7 @@ extern "C" {
 // the file depends on time, addresses in memory or thread scheduling, so the same
 // binary always gives the same bytes.
 #define RE_DB_MAGIC 0x42445341u
-#define RE_DB_VERSION 1u
+#define RE_DB_VERSION 2u // 2: user records carry a kind byte. Stop here.
 #define RE_DB_SCHEMA "antistrefo/1"
 #define RE_DB_SUFFIX ".asdb"
 #define RE_DB_HDR 128u

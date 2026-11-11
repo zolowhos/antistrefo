@@ -5,6 +5,7 @@
 //           terminal, no input.
 #include "cli/screen/re_gui_model.h"
 
+#include "features/analysis/re_alt.h"
 #include "features/code/re_code.h"
 #include "features/code/re_stack.h"
 #include "features/db/re_db.h"
@@ -15,26 +16,44 @@
 
 #include <string.h>
 
+static bool keep_cached(re_analysis_t *an, const re_func_t *f) {
+    re_alt_t m;
+    bool bad = false;
+    if (!an->db || !an->arena)
+        return true;
+    re_alt_init(&m, an->arena);
+    if (!re_db_user_load(an->db, &m, &bad) || bad)
+        return true;
+    return !re_user_text_stale(&m, &an->xs, an->image.base, f);
+}
+
 void re_gui_pseudo_fill(re_gui_pseudo_t *ps, re_arena_t *a, re_analysis_t *an, size_t sel) {
+    const re_func_t *f = NULL;
+    bool stale = false;
     if (!ps->started) {
         re_strbuf_init(&ps->buf, a);
         ps->started = true;
         ps->built_for = (size_t)-1;
     }
+    if (sel < RE_VEC_LEN(&an->scan.funcs))
+        f = RE_VEC_PTR(&an->scan.funcs, re_func_t, sel);
+    if (f)
+        stale = !keep_cached(an, f);
+    if (stale)
+        ps->built_for = (size_t)-1;
     if (ps->built_for == sel)
         return;
     ps->built_for = sel;
     re_strbuf_clear(&ps->buf);
     ps->n = 0;
-    if (sel >= RE_VEC_LEN(&an->scan.funcs))
+    if (!f)
         return;
-    const re_func_t *f = RE_VEC_PTR(&an->scan.funcs, re_func_t, sel);
     re_str_t pre;
     bool pre_ok = false;
     // The deep tier already decompiled every function into the database, so the pane
     // reads that text instead of decompiling again. A function without one falls
     // through to the live decompiler, which is what the entry tier always does.
-    if (an->db && re_db_decomp(an->db, sel, &pre, &pre_ok) && pre_ok && pre.n) {
+    if (!stale && an->db && re_db_decomp(an->db, sel, &pre, &pre_ok) && pre_ok && pre.n) {
         re_strbuf_append(&ps->buf, pre.p, pre.n);
         re_strbuf_putc(&ps->buf, 0);
         ps->n = re_pseudo_split(ps->buf.p, ps->line, ps->mark, RE_PSEUDO_MAX);

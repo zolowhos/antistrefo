@@ -468,6 +468,7 @@ re_test(eh)
 re_test(cxx)
 re_test(drv)
 re_test(flirtcrt)
+re_test(user)
 set_tests_properties(flirtcrt PROPERTIES
     ENVIRONMENT "RE_FLIRT=${CMAKE_SOURCE_DIR}/scripts/flirt/crt.sig")
 set_tests_properties(eh cxx PROPERTIES

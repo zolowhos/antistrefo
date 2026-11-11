@@ -33,6 +33,7 @@ typedef struct gui {
     bool quit;
     bool want_load;
     bool want_analyze;
+    bool drop_text;
     bool loaded;
     bool fana_ready;
     uint8_t button_zone;

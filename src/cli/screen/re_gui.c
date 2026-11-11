@@ -82,6 +82,10 @@ static void body_for(gui_t *g, re_arena_t *a, re_gui_listing_t *ls, re_gui_pseud
     }
     if (g->tab == 1) {
         size_t off;
+        if (g->drop_text) {
+            ps->built_for = (size_t)-1;
+            g->drop_text = false;
+        }
         re_gui_pseudo_fill(ps, a, &g->an, sel);
         off = g->page_off < ps->n ? g->page_off : (ps->n ? ps->n - 1u : 0u);
         g->page_off = off;
@@ -230,6 +234,14 @@ static void apply(gui_t *g, const re_ev_t *ev) {
     if (key == RE_KEY_ENTER) {
         if (!re_ui_click(&g->ui, g->focus.zone) && !g->loaded)
             g->want_load = true;
+        return;
+    }
+    if (key == 'n' || key == 'N' || key == 't' || key == 'T') {
+        g->drop_text = true;
+        g->tab = 1;
+        g->repaint = true;
+        re_console_push(&g->console, key == 't' || key == 'T' ? "retype: cached text dropped"
+                                                              : "rename: cached text dropped");
         return;
     }
     if ((key == 'l' || key == 'L') && !g->loaded)

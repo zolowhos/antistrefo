@@ -168,6 +168,7 @@ src/cli/app/main.cpp
     src/cli/cmds/re_context_cmd.c
     src/cli/cmds/re_ida_cmds.c
     src/cli/cmds/re_alt_cmd.c
+    src/cli/cmds/edit/re_user_cmd.c
     src/cli/cmds/edit/re_config_cmd.c
     src/cli/cmds/edit/re_tc_cmd.c
     src/cli/cmds/edit/re_engine_cmd.c

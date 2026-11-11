@@ -9,6 +9,7 @@
 #include "cli/app/re_shell.h"
 #include "cli/cmds/edit/re_config_cmd.h"
 #include "cli/cmds/edit/re_tc_cmd.h"
+#include "cli/cmds/edit/re_user_cmd.h"
 #include "cli/cmds/re_analyze_cmd.h"
 #include "cli/cmds/re_cmds.h"
 #include "cli/cmds/re_cmds3.h"
@@ -44,6 +45,12 @@ static const re_cmd_t kCommands[] = {
      "funcs <file> [addr|sigs.pat]", re_cmd_funcs, true, false, false},
     {"rename", "set a display name for a function; persists in <file>.alt",
      "rename <file> <addr|name> <new>", re_cmd_rename, true, false, true},
+    {"retype", "store a variable type in the .asdb user section",
+     "retype <file> <define|edit|list|delete> <rva> [type]", re_cmd_retype, true, false, true},
+    {"proto", "store a prototype in the .asdb user section",
+     "proto <file> <define|edit|list|delete> <rva> [decl]", re_cmd_proto, true, false, true},
+    {"struct", "store a struct in the .asdb user section",
+     "struct <file> <define|edit|list|delete> <name> [body]", re_cmd_struct, true, false, true},
     {"list_names", "list user renames from the sidecar .alt mapping", "list_names <file>",
      re_cmd_list_names, true, false, true},
     {"xrefs", "cross references, with imports, exports and strings named", "xrefs <file> [addr]",
