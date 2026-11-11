@@ -49,7 +49,8 @@ uint64_t re_thread_phys_mem(void) {
 }
 
 int64_t re_atomic_get(const re_atomic_t *a) {
-    return (int64_t)InterlockedCompareExchange64((volatile LONG64 *)&a->v, 0, 0);
+    uintptr_t p = (uintptr_t)&a->v;
+    return (int64_t)InterlockedCompareExchange64((volatile LONG64 *)p, 0, 0);
 }
 
 void re_atomic_set(re_atomic_t *a, int64_t v) {

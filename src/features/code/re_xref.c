@@ -77,16 +77,22 @@ static void build_exports(const re_pe_t *pe, re_arena_t *a, re_vec_t *out) {
 // Strings are found at file offsets, so each one is translated to a virtual
 // address. A string in a section with no raw data has no address and is dropped.
 static void build_strings(const re_code_t *c, re_arena_t *a, re_vec_t *out) {
-    const re_pe_t *pe = c->pe;
+    const re_pe_t *pe = re_code_pe(c);
     re_strings_t st;
     re_strings_init(&st);
     re_strings_scan(c->img, 4, re_lim_size(c->lim.xref_strings), a, &st);
     for (size_t i = 0; i < RE_VEC_LEN(&st.hits); i++) {
         const re_str_hit_t *h = RE_VEC_PTR(&st.hits, re_str_hit_t, i);
+        uint64_t va = 0;
         uint32_t rva = 0;
-        if (!re_pe_off2rva(pe, h->off, &rva))
+        if (pe) {
+            if (!re_pe_off2rva(pe, h->off, &rva))
+                continue;
+            va = pe->image_base + rva;
+        } else if (!c->image || !re_image_off2va(c->image, h->off, &va)) {
             continue;
-        add_named(a, out, pe->image_base + rva, h->text);
+        }
+        add_named(a, out, va, h->text);
     }
     re_vec_sort(out, cmp_va, NULL);
 }

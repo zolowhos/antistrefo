@@ -395,6 +395,15 @@ if(MSVC)
 endif()
 add_test(NAME pe COMMAND re_test_pe)
 
+add_executable(re_test_image test_image.c)
+target_link_libraries(re_test_image PRIVATE re_core re_utils re_flags)
+if(MSVC)
+    set_property(TARGET re_test_image
+        PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    target_compile_definitions(re_test_image PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+add_test(NAME image COMMAND re_test_image)
+
 # Large sparse PE: map+idle open must not retain a second full-file arena copy.
 add_executable(re_test_large_mem test_large_mem.c)
 target_link_libraries(re_test_large_mem PRIVATE re_core re_utils re_flags)

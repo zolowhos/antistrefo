@@ -1,7 +1,7 @@
 // re_code.h - the walkable code map: address translation, decode, and coverage.
 // Module: feature (C11).
 // Owns: which bytes may be executed, decoding at an address, and the covered bitmap.
-// Depends: re_disasm, re_pe, re_buf, re_vec. Never reads outside the image span.
+// Depends: re_disasm, re_image, re_buf, re_vec. Never reads outside the image span.
 #pragma once
 
 #ifdef __cplusplus
@@ -12,17 +12,17 @@ extern "C" {
 #include <stdint.h>
 
 #include "features/code/re_limits.h"
+#include "features/image/re_image.h"
 #include "features/meta/re_disasm.h"
-#include "features/pe/re_pe.h"
 #include "utils/mem/re_arena.h"
 #include "utils/mem/re_buf.h"
 
 #define RE_CODE_PAGE 4096u
 
 typedef struct {
-    re_span_t img;          // the whole mapped file
-    const re_pe_t *pe;      // for section and address translation
-    const re_disasm_t *dis; // the backend, NULL when the build has none
+    re_span_t img;           // the whole mapped file
+    const re_image_t *image; // PE or ELF. PE-only passes use re_code_pe.
+    const re_disasm_t *dis;  // the backend, NULL when the build has none
     re_arena_t *arena;
     uint64_t base;   // image base, so a virtual address is absolute
     uint64_t n_code; // executable bytes, the size of the covered bitmap
@@ -44,6 +44,14 @@ typedef struct {
 // A caller that decodes must treat false as "do not decode".
 bool re_code_init(re_code_t *c, re_span_t img, const re_pe_t *pe, const re_disasm_t *dis,
                   re_arena_t *a);
+
+// Bind an image the caller already opened. Same contract as re_code_init.
+bool re_code_from_image(re_code_t *c, re_span_t img, const re_image_t *image,
+                        const re_disasm_t *dis, re_arena_t *a);
+
+static inline const re_pe_t *re_code_pe(const re_code_t *c) {
+    return c ? re_image_pe(c->image) : NULL;
+}
 
 // True when the address falls inside an executable, mapped section.
 bool re_code_in_code(const re_code_t *c, uint64_t va);

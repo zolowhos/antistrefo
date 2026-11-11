@@ -72,11 +72,12 @@ uint8_t re_dc_slot_width(const re_dc_emit_t *e, int16_t disp) {
 static bool is_image_va(const re_dc_emit_t *e, int64_t v) {
     uint64_t u;
     uint64_t b;
-    if (!e->code || !e->code->pe || !e->code->pe->valid)
+    const re_pe_t *pe = re_code_pe(e->code);
+    if (!e->code || !pe || !pe->valid)
         return false;
     u = (uint64_t)v;
-    b = e->code->pe->image_base;
-    return u >= b && (u - b) < e->code->pe->size_of_image;
+    b = pe->image_base;
+    return u >= b && (u - b) < pe->size_of_image;
 }
 
 void re_dc_emit_const(re_dc_emit_t *e, const re_ir_op_t *op) {

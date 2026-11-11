@@ -177,7 +177,7 @@ static void run_regions(re_analysis_t *an, re_arena_t *a, re_pass_stat_t *st) {
     // Classification reads bytes, it does not decode. It does translate virtual
     // addresses through the code context, so an unbound context (pe == NULL) is a
     // skip. That is the NULL re_pe_rva2off hit when analyze opened an x86 image.
-    if (!an->has_pe || !an->code.pe) {
+    if (!an->has_pe || !re_code_pe(&an->code)) {
         st->skip = RE_PASS_SKIP_UNSUPPORTED;
         return;
     }
@@ -198,8 +198,17 @@ static void run_names(re_analysis_t *an, re_arena_t *a, re_pass_stat_t *st) {
         st->skip = RE_PASS_SKIP_NO_DECODER;
         return;
     }
-    re_vtable_scan(&an->pe, &an->code, a, &vs);
-    re_names_apply(&an->pe, &an->code, &an->scan, &vs, a, &an->names);
+    {
+        const re_pe_t *pe = re_image_pe(&an->image);
+        if (!pe)
+            pe = an->has_pe ? &an->pe : NULL;
+        if (!pe) {
+            st->skip = RE_PASS_SKIP_UNSUPPORTED;
+            return;
+        }
+        re_vtable_scan(pe, &an->code, a, &vs);
+        re_names_apply(pe, &an->code, &an->scan, &vs, a, &an->names);
+    }
     st->count = an->names.n_slots + an->names.n_vcalls + an->names.n_scopes;
     st->ran = true;
     // A recovery pass that found no tables and no EH metadata did nothing wrong:
@@ -331,21 +340,25 @@ bool re_analysis_open(re_analysis_t *an, re_arena_t *a, const char *path) {
     an->path = re_str(re_arena_strdup(a, path));
     if (re_file_open(path, a, &an->file) != RE_OK)
         return false;
-    if (re_format_detect(an->file.whole) == RE_FMT_PE &&
-        re_pe_parse(an->file.whole, a, &an->pe) == RE_OK)
-        an->has_pe = an->pe.valid;
-    if (an->has_pe) {
-        // Same machine to backend rule the commands use: an image with no backend
-        // degrades to no code panes, it is never decoded by the wrong backend.
-        // The context is still bound. Regions translates addresses through it, and
-        // skipping init here left pe NULL, which is what crashed analyze on x86.
-        const char *arch = re_disasm_for_machine(an->pe.machine);
-        const re_disasm_t *dis = arch ? re_disasm_find(arch) : NULL;
-        an->has_code = re_code_init(&an->code, an->file.whole, &an->pe, dis, a);
-        // Bitset alloc failure is OOM, not "no decoder": refuse rather than limp on.
-        if (!an->has_code && dis && an->pe.valid && an->code.n_code) {
+    {
+        re_err_code_t ie = re_image_open(an->file.whole, a, &an->image);
+        const re_pe_t *p = re_image_pe(&an->image);
+        if (ie == RE_E_NOMEM) {
             re_file_close(&an->file);
             return false;
+        }
+        if (p) {
+            an->pe = *p;
+            an->has_pe = p->valid;
+        }
+        if (an->image.kind != RE_IMAGE_NONE) {
+            const char *arch = re_disasm_for_machine(an->image.machine);
+            const re_disasm_t *dis = arch ? re_disasm_find(arch) : NULL;
+            an->has_code = re_code_from_image(&an->code, an->file.whole, &an->image, dis, a);
+            if (!an->has_code && dis && an->code.n_code) {
+                re_file_close(&an->file);
+                return false;
+            }
         }
     }
     run_pass(an, a, RE_PASS_FORMAT);

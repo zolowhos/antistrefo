@@ -98,8 +98,9 @@ static size_t name_from_image(re_ctx_t *ctx, re_code_t *code, re_fscan_t *scan) 
     uint64_t hi = 0;
     re_vec_init(&syms, sizeof(re_gosym_t));
     re_code_window(code, &lo, &hi);
-    if (!re_gopath_scan(code->img, lo, hi, code->base + code->pe->entry_rva, ctx->arena, &syms,
-                        &info))
+    if (!re_gopath_scan(code->img, lo, hi,
+                        re_code_pe(code) ? code->base + re_code_pe(code)->entry_rva : code->base,
+                        ctx->arena, &syms, &info))
         return 0;
     return re_symbols_apply(scan, &syms);
 }

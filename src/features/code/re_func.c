@@ -53,7 +53,9 @@ static int cmp_va(const void *a, const void *b, void *ctx) {
 // complete, because a leaf function needing no frame has no entry, so this runs
 // alongside the sweep rather than instead of it.
 static void unwind_pass(walk_t *w) {
-    const re_pe_t *pe = w->code->pe;
+    const re_pe_t *pe = re_code_pe(w->code);
+    if (!pe)
+        return;
     for (size_t i = 0; i < RE_VEC_LEN(&pe->unwind) && !w->truncated; i++) {
         const re_pe_unwind_t *u = RE_VEC_PTR(&pe->unwind, re_pe_unwind_t, i);
         uint64_t start = w->code->base + u->begin;
@@ -89,7 +91,8 @@ static void sweep(walk_t *w) {
             // function the compiler already described, that is a stack adjustment
             // mid body, and starting one there is how one real function became two.
             re_pe_unwind_t u;
-            if (re_pe_unwind_covering(w->code->pe, (uint32_t)(at - w->code->base), &u) &&
+            if (re_code_pe(w->code) &&
+                re_pe_unwind_covering(re_code_pe(w->code), (uint32_t)(at - w->code->base), &u) &&
                 w->code->base + u.begin != at)
                 continue;
             if (!re_walk_looks_like_start(w->code, at))
@@ -208,7 +211,9 @@ static void walk_setup(walk_t *w, re_code_t *c, re_arena_t *a, re_fscan_t *out, 
     w->edges = &out->edges;
     w->queue = q;
     w->out = &out->funcs;
-    w->entry_rva = c->pe->entry_rva;
+    w->entry_rva = re_code_pe(c) ? re_code_pe(c)->entry_rva : 0;
+    if (!re_code_pe(c) && c->image && c->image->entry_va >= c->base)
+        w->entry_rva = (uint32_t)(c->image->entry_va - c->base);
     re_vec_init(&w->blocks, sizeof(uint64_t));
     w->queued = (uint64_t *)re_arena_calloc(a, c->n_words ? c->n_words : 1u, sizeof(uint64_t));
     if (!c->lim.deep)
@@ -251,30 +256,38 @@ void re_func_scan(re_code_t *c, re_arena_t *a, re_fscan_t *out) {
     re_vec_init(&seeds, sizeof(re_seed_t));
     re_vec_init(&irp, sizeof(re_seed_t));
     walk_setup(&w, c, a, out, &queue);
-    if (c->pe->entry_rva)
-        re_walk_queue(&w, c->base + c->pe->entry_rva);
-    for (size_t i = 0; i < RE_VEC_LEN(&c->pe->exports); i++) {
-        const re_pe_exp_t *e = RE_VEC_PTR(&c->pe->exports, re_pe_exp_t, i);
-        if (e->rva)
-            re_walk_queue(&w, c->base + e->rva);
+    {
+        const re_pe_t *pe = re_code_pe(c);
+        if (pe) {
+            if (pe->entry_rva)
+                re_walk_queue(&w, c->base + pe->entry_rva);
+            for (size_t i = 0; i < RE_VEC_LEN(&pe->exports); i++) {
+                const re_pe_exp_t *e = RE_VEC_PTR(&pe->exports, re_pe_exp_t, i);
+                if (e->rva)
+                    re_walk_queue(&w, c->base + e->rva);
+            }
+            re_seed_collect(pe, c, a, &seeds);
+        } else if (c->image) {
+            for (uint8_t i = 0; i < re_image_n_entry(c->image); i++)
+                re_walk_queue(&w, re_image_entry(c->image, i));
+        }
     }
     // The starts nothing branches to, queued after the ones a reader would expect, so
     // a seed that lands inside a function found the ordinary way is skipped as covered.
-    re_seed_collect(c->pe, c, a, &seeds);
     for (size_t i = 0; i < RE_VEC_LEN(&seeds); i++)
         re_walk_queue(&w, RE_VEC_AT(&seeds, re_seed_t, i).va);
     re_walk_drain(&w, 0);
     later_passes(&w, out);
-    adopt_unwind(c->pe, &out->funcs);
+    if (re_code_pe(c))
+        adopt_unwind(re_code_pe(c), &out->funcs);
     re_vec_sort(&out->funcs, cmp_va, NULL);
     mark_record_overlaps(out);
-    name_exports(c->pe, out);
+    if (re_code_pe(c))
+        name_exports(re_code_pe(c), out);
     name_seeds(&seeds, out);
-    // The dispatch slots a driver fills in. This is asked for after the walk only
-    // because the names are applied to the functions the walk found: the scan itself
-    // is over the image's bytes, since a driver's entry point is usually a short stub
-    // and the table is filled in by the function it calls.
-    re_seed_irp(c->pe, c, a, &irp);
+    // The dispatch slots a driver fills in. PE is reached through the image.
+    if (re_code_pe(c))
+        re_seed_irp(re_code_pe(c), c, a, &irp);
     name_seeds(&irp, out);
     count_edges(out);
     re_vec_truncate(&seeds, 0);

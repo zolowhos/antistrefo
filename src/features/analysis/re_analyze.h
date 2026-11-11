@@ -100,6 +100,7 @@ typedef struct re_analysis_s {
     re_arena_t *arena; // owns every allocation below, and the file mapping
     re_str_t path;     // what was opened, so a cache can be checked before it is reused
     re_file_t file;
+    re_image_t image;
     re_pe_t pe;
     re_code_t code;
     re_fscan_t scan;

@@ -344,7 +344,7 @@ static void check_code_binds_without_decoder(const uint8_t *img, const re_pe_t *
     re_arena_init(&a, 4096);
     memset(&code, 0, sizeof(code));
     RE_CHECK(!re_code_init(&code, re_span(img, IMG_BYTES), pe, NULL, &a));
-    RE_CHECK(code.pe == pe);
+    RE_CHECK(re_code_pe(&code) == pe);
     RE_CHECK(code.dis == NULL);
     RE_CHECK_EQ_U(code.base, pe->image_base);
     RE_CHECK(code.img.p == img);

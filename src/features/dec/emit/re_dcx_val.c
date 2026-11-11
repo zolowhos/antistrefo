@@ -78,7 +78,7 @@ int64_t dx_sext(int64_t c, uint8_t w) {
 }
 
 static bool in_image(const dx_fn_t *x, uint64_t va) {
-    const re_pe_t *pe = x->code->pe;
+    const re_pe_t *pe = re_code_pe(x->code);
     return pe && va >= pe->image_base && va < pe->image_base + pe->size_of_image &&
            va - pe->image_base >= 0x1000u;
 }
@@ -86,7 +86,7 @@ static bool in_image(const dx_fn_t *x, uint64_t va) {
 // Bytes of the mapped image at va, or false when the address has no file backing.
 static bool img_read(const dx_fn_t *x, uint64_t va, uint8_t *buf, size_t n) {
     uint64_t off;
-    const re_pe_t *pe = x->code->pe;
+    const re_pe_t *pe = re_code_pe(x->code);
     if (!pe || !in_image(x, va))
         return false;
     if (!re_pe_rva2off(pe, (uint32_t)(va - pe->image_base), &off) || off + n > x->code->img.n)

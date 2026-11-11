@@ -8,6 +8,7 @@
 
 #include "features/data/re_strings.h"
 #include "features/data/re_triage.h"
+#include "features/image/re_image.h"
 #include "features/meta/re_features.h"
 #include "features/pe/re_format.h"
 #include "features/pe/re_pe.h"
@@ -145,7 +146,13 @@ int re_cmd_triage(re_ctx_t *ctx, const char *path, int argc, char **argv) {
     preamble(&w, "triage", &l);
     re_jw_key(&w, "triage");
     re_jw_obj(&w);
-    re_triage_emit(&w, l.img, &l.pe, &l.strs, ctx->arena);
+    {
+        re_image_t image;
+        const re_pe_t *pe = &l.pe;
+        if (re_image_open(l.img, ctx->arena, &image) == RE_OK && re_image_pe(&image))
+            pe = re_image_pe(&image);
+        re_triage_emit(&w, l.img, pe, &l.strs, ctx->arena);
+    }
     re_jw_obj_end(&w);
     finish(ctx, &w, &l);
     unload(&l);

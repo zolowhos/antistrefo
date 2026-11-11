@@ -144,9 +144,9 @@ static uint8_t halt_kind(const re_insn_t *in) {
 // statement of where a function stops that is not an inference.
 static uint64_t declared_end(walk_t *w, uint64_t start) {
     re_pe_unwind_t u;
-    if (!w->code->pe)
+    if (!re_code_pe(w->code))
         return 0;
-    if (!re_pe_unwind_covering(w->code->pe, (uint32_t)(start - w->code->base), &u))
+    if (!re_pe_unwind_covering(re_code_pe(w->code), (uint32_t)(start - w->code->base), &u))
         return 0;
     if (w->code->base + u.begin != start || u.end <= u.begin)
         return 0;
@@ -198,7 +198,9 @@ static bool mid_insn(const re_code_t *c, uint64_t va) {
 static bool other_unwind(const walk_t *w, const re_func_t *f, uint64_t target) {
     re_pe_unwind_t u;
     uint32_t rva = (uint32_t)(target - w->code->base);
-    return re_pe_unwind_covering(w->code->pe, rva, &u) && w->code->base + u.begin != f->va;
+    if (!re_code_pe(w->code))
+        return false;
+    return re_pe_unwind_covering(re_code_pe(w->code), rva, &u) && w->code->base + u.begin != f->va;
 }
 
 static void take_edge(walk_t *w, const re_insn_t *in, re_func_t *f) {

@@ -179,7 +179,7 @@ static bool identity(dx_em_t *e, const re_ir_op_t *op, uint8_t k, dx_val_t l, dx
 }
 
 static bool image_const(const dx_fn_t *x, const dx_val_t *v) {
-    const re_pe_t *pe = x->code->pe;
+    const re_pe_t *pe = re_code_pe(x->code);
     return v->cst && pe && (uint64_t)v->c >= pe->image_base &&
            (uint64_t)v->c < pe->image_base + pe->size_of_image;
 }

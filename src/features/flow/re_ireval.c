@@ -79,7 +79,7 @@ static uint64_t bin(re_op_kind_t op, uint64_t lhs, uint64_t rhs, uint16_t bits) 
 static bool image_at(const re_code_t *c, uint64_t va, uint64_t *dst, uint16_t size) {
     uint64_t off = 0;
     re_span_t s;
-    if (va < c->base || !re_pe_rva2off(c->pe, (uint32_t)(va - c->base), &off))
+    if (!re_code_offset(c, va, &off))
         return false;
     if (size > 8u || !re_rd(c->img, off, size, &s))
         return false;
