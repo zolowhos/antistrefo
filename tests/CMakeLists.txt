@@ -436,6 +436,17 @@ add_test(NAME pdb COMMAND re_test_pdb)
 set_tests_properties(pdb PROPERTIES
     ENVIRONMENT "RE_FIXTURES=${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
 
+add_executable(re_test_unwind test_unwind.c)
+target_link_libraries(re_test_unwind PRIVATE re_core re_utils re_flags)
+if(MSVC)
+    set_property(TARGET re_test_unwind
+        PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    target_compile_definitions(re_test_unwind PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+add_test(NAME unwind COMMAND re_test_unwind)
+set_tests_properties(unwind PROPERTIES
+    ENVIRONMENT "RE_FIXTURES=${CMAKE_CURRENT_SOURCE_DIR}/fixtures;RE_UW_CORPUS=${CMAKE_SOURCE_DIR}/scripts/corpus/out/cpp/tiny_c_gcc_O0_plain_unstripped.exe")
+
 add_executable(re_test_large_mem test_large_mem.c)
 target_link_libraries(re_test_large_mem PRIVATE re_core re_utils re_flags)
 if(MSVC)
