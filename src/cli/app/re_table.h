@@ -44,6 +44,7 @@ typedef struct re_ctx {
     re_str_t names_path;   // namerefs name list, empty when unused
     re_str_t order_path;   // namerefs canonical order, empty when unused
     bool no_color;         // --no-color, which also honours the NO_COLOR convention
+    uint8_t engine;        // 0 is old, 1 is new. The default stays old.
     // Where a command writes its response. NULL means stdout, which is every case
     // except the MCP server: it points at a temporary file so the bytes can be
     // handed back as structured content instead of going to the client as text.

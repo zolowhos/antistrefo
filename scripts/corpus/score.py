@@ -54,6 +54,7 @@ def main() -> int:
     ida_path = debug + ".ida.json"
     print(f"mode {'full' if full or os.path.isfile(ida_path) else 'structural'}")
     print(f"functions {len(ours)}")
+    print("omitted cfg-edge-match goto-count prototype-accuracy variable-accuracy")
     if not os.path.isfile(ida_path):
         return 0
     with open(ida_path, encoding="utf-8") as f:

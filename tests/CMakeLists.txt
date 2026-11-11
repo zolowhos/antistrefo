@@ -464,6 +464,10 @@ re_test(var)
 re_test(ty)
 re_test(shape)
 re_test(print)
+add_test(NAME engine_elf
+    COMMAND antistrefo decompile ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/elf_syms.bin --engine new)
+set_tests_properties(engine_elf PROPERTIES
+    PASS_REGULAR_EXPRESSION "\"schema\":\"antistrefo/1\".*\"engine\":\"new\"")
 add_executable(re_test_large_mem test_large_mem.c)
 target_link_libraries(re_test_large_mem PRIVATE re_core re_utils re_flags)
 if(MSVC)

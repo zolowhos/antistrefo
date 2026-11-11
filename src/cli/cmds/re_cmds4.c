@@ -246,6 +246,8 @@ int re_cmd_decompile(re_ctx_t *ctx, const char *path, int argc, char **argv) {
     const re_func_t *fn = NULL;
     uint64_t at = 0;
     bool ok;
+    if (ctx->engine == 1)
+        return re_cmd_decompile_new(ctx, path);
     if (decomp_from_db(ctx, path, argc, argv))
         return re_err_ok(ctx->err) ? 0 : re_err_exit_code(ctx->err->code);
     if (!re_prepare(ctx, path, &f, &pe, &code))

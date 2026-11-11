@@ -54,8 +54,8 @@ static const re_cmd_t kCommands[] = {
      re_cmd_jtables, true, false, false},
     {"disasm", "disassemble a function or an address range", "disasm <file> [addr] [--len N]",
      re_cmd_disasm, true, false, false},
-    {"decompile", "one function as C-like source, with its calls named", "decompile <file> [addr]",
-     re_cmd_decompile, true, false, false},
+    {"decompile", "one function as C-like source, with its calls named",
+     "decompile <file> [addr] [--engine old|new]", re_cmd_decompile, true, false, false},
     {"regions", "classify each window as code, data, rdata or pad, with evidence", "regions <file>",
      re_cmd_regions, true, false, false},
     {"analyze", "every pass over one file, with per pass timing and what it could not tell",
@@ -246,7 +246,7 @@ static bool takes_value(re_str_t a) {
            re_str_eq_cstr(a, "--offset") || re_str_eq_cstr(a, "--context") ||
            re_str_eq_cstr(a, "--off") || re_str_eq_cstr(a, "--rva") || re_str_eq_cstr(a, "--len") ||
            re_str_eq_cstr(a, "--exports") || re_str_eq_cstr(a, "--names") ||
-           re_str_eq_cstr(a, "--order");
+           re_str_eq_cstr(a, "--order") || re_str_eq_cstr(a, "--engine");
 }
 
 static const char *glued_value(re_str_t a) {
@@ -272,11 +272,34 @@ static const char *glued_value(re_str_t a) {
         return a.p + 8;
     if (re_str_starts_cstr(a, "--order="))
         return a.p + 8;
+    if (re_str_starts_cstr(a, "--engine="))
+        return a.p + 9;
     return NULL;
 }
 
 // Apply one shared flag to the context. Returns false when the flag was not ours.
+static int apply_engine(re_ctx_t *ctx, re_str_t a, const char *val, re_err_t *err) {
+    re_str_t v;
+    if (!re_str_starts_cstr(a, "--engine"))
+        return 0;
+    v = re_str(val);
+    if (re_str_eq_cstr(v, "old"))
+        ctx->engine = 0;
+    else if (re_str_eq_cstr(v, "new"))
+        ctx->engine = 1;
+    else {
+        RE_ERR_SETF(err, RE_E_USAGE, "--engine must be old or new, got %s", val);
+        return -1;
+    }
+    return 1;
+}
+
 static bool apply_flag(re_ctx_t *ctx, re_str_t a, const char *val, re_err_t *err) {
+    int eng = apply_engine(ctx, a, val, err);
+    if (eng < 0)
+        return false;
+    if (eng > 0)
+        return true;
     if (apply_path(ctx, a, val))
         return true;
     if (re_str_starts_cstr(a, "--format")) {
@@ -343,6 +366,7 @@ bool re_cmd_parse(re_ctx_t *ctx, int argc, char **argv, int *first_positional, r
     ctx->exports_path = re_str(NULL);
     ctx->names_path = re_str(NULL);
     ctx->order_path = re_str(NULL);
+    ctx->engine = 0;
     int pos = argc;
     for (int i = 0; i < argc; i++) {
         re_str_t a = re_str(argv[i]);
