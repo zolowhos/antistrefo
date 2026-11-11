@@ -1,6 +1,6 @@
 // re_rust_rt.c - labels for panic, alloc, reference counts, and format_args.
 // Module: feature (C11).
-// Owns: the printed form and the signature parser. The generator is not in this tree.
+// Owns: the printed form and the signature parser. The generator is scripts/gen_rust_sigs.py.
 // Depends: re_rust_rt.h, re_fatstr, re_utf8. A check is omitted when show_checks is false.
 #include "features/rust/rt/re_rust_rt.h"
 

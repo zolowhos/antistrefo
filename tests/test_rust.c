@@ -261,12 +261,45 @@ static void test_eh_and_types(void) {
     re_arena_free(&a);
 }
 
+static void test_sig_file(void) {
+    const char *path = getenv("RE_RUST_SIG");
+    re_arena_t a;
+    re_file_t f;
+    re_vec_t sigs;
+    re_rust_sig_t one;
+    re_rust_in_t in;
+    re_rust_t r;
+    static const char kVer[] =
+        "/rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library/core/src/lib.rs";
+    if (!path) {
+        RE_FAIL("RE_RUST_SIG is unset");
+        return;
+    }
+    re_arena_init(&a, 0);
+    RE_CHECK(re_file_open(path, &a, &f) == RE_OK);
+    re_vec_init(&sigs, sizeof(one));
+    RE_CHECK(re_rust_sig_parse(f.whole, &a, &sigs));
+    RE_CHECK(RE_VEC_LEN(&sigs) > 200u);
+    RE_CHECK(re_rust_sig_find(&sigs, re_str("core::panicking::panic_nounwind_fmt"), &one));
+    RE_CHECK(eq(one.proto, "-"));
+    RE_CHECK(re_rust_sig_find(&sigs, re_str("<str>::from_utf8"), &one));
+    memset(&in, 0, sizeof(in));
+    in.img = re_span(kVer, sizeof(kVer) - 1u);
+    in.base = 0;
+    in.ro = in.img;
+    RE_CHECK(re_rust_open(&in, &a, &r));
+    RE_CHECK(eq(r.version, "1.99.1"));
+    re_file_close(&f);
+    re_arena_free(&a);
+}
+
 int main(void) {
     test_blob();
     test_hash_and_flavor();
     test_abi();
     test_rt();
     test_fmt_sig();
+    test_sig_file();
     test_eh_and_types();
     return re_test_report("rust");
 }

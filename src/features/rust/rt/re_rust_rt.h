@@ -47,7 +47,7 @@ bool re_rust_rt_text(uint8_t kind, re_str_t msg, re_str_t file, uint32_t line, u
 bool re_rust_fmt_args(re_span_t img, uint64_t base, uint64_t pieces, uint64_t n, re_arena_t *a,
                       re_strbuf_t *out);
 
-// One bad line fails the parse and leaves out empty. Generation needs rustc and is not here.
+// One bad line fails the parse and leaves out empty. scripts/gen_rust_sigs.py writes the file.
 bool re_rust_sig_parse(re_span_t text, re_arena_t *a, re_vec_t *out);
 bool re_rust_sig_find(const re_vec_t *v, re_str_t name, re_rust_sig_t *out);
 #ifdef __cplusplus
