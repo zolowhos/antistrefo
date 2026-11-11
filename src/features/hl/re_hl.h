@@ -40,6 +40,25 @@ typedef struct {
 bool re_hl_cfg(const re_ir_func_t *f, re_hl_cfg_t *out, re_arena_t *a);
 bool re_hl_ssa(re_ir_func_t *f, re_arena_t *a);
 bool re_hl_opt(re_ir_func_t *f, re_arena_t *a);
+
+// A callee summary. Kept in the caller's cache for the process. The sidecar
+// section table cannot grow without a version bump, so this is not written out.
+typedef struct {
+    uint64_t entry;
+    bool returns_arg;
+    uint16_t arg;
+    bool noreturn;
+    uint16_t preserved; // low 16 registers the body does not write
+} re_hl_sum_t;
+
+typedef struct {
+    re_vec_t items; // re_hl_sum_t
+} re_hl_cache_t;
+
+void re_hl_cache_init(re_hl_cache_t *c);
+
+// Callees before callers. A function already in the cache is reused.
+bool re_hl_sums(re_ir_func_t **fns, size_t n, re_hl_cache_t *c, re_arena_t *a);
 #ifdef __cplusplus
 }
 #endif

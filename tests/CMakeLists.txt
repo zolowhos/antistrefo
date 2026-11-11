@@ -465,6 +465,15 @@ if(MSVC)
 endif()
 add_test(NAME hl COMMAND re_test_hl)
 
+add_executable(re_test_sum test_sum.c)
+target_link_libraries(re_test_sum PRIVATE re_core re_utils re_flags)
+if(MSVC)
+    set_property(TARGET re_test_sum
+        PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    target_compile_definitions(re_test_sum PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+add_test(NAME sum COMMAND re_test_sum)
+
 add_executable(re_test_large_mem test_large_mem.c)
 target_link_libraries(re_test_large_mem PRIVATE re_core re_utils re_flags)
 if(MSVC)
