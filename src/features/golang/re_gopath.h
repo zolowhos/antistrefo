@@ -14,6 +14,7 @@ extern "C" {
 #include <stddef.h>
 #include <stdint.h>
 
+#include "features/code/re_func.h"
 #include "utils/mem/re_arena.h"
 #include "utils/mem/re_buf.h"
 #include "utils/mem/re_vec.h"
@@ -32,15 +33,36 @@ extern "C" {
 typedef struct {
     uint64_t va; // the function's entry address, absolute
     re_str_t name;
+    uint32_t flags; // re_go_name_t flags, zero when the name was not classified
 } re_gosym_t;
 
 typedef struct {
-    uint32_t version; // 118 or 120, the layout that was read
+    uint32_t version; // 12, 16, 18, or 20. Zero when the magic is a later one.
     uint32_t ptr_size;
     size_t n_funcs; // entries read
     size_t n_named; // entries that carried a name
     uint64_t text_start;
     bool truncated; // the cap stopped the read
+    uint32_t magic;
+    uint32_t quantum;
+    bool names_only;
+    bool types_unavailable;
+    bool found_buildinfo;
+    bool found_module;
+    uint64_t pcln_off;
+    uint64_t text_va;
+    uint64_t etext_va;
+    uint64_t data_va;
+    uint64_t edata_va;
+    uint64_t types_va;
+    uint64_t etypes_va;
+    uint64_t typelinks_va;
+    uint64_t typelinks_n;
+    uint64_t itablinks_va;
+    uint64_t itablinks_n;
+    // Plan 1's detector struct should gain this. re_tc_fact_t has no Go kind
+    // and re_tc_scan does not accept a fact from outside, so the string stays here.
+    re_str_t toolchain;
 } re_goinfo_t;
 
 // Read the Go function table, appending its entries to out in table order.
@@ -58,6 +80,10 @@ typedef struct {
 // run of coincidences cannot pass it and become a function list.
 bool re_gopath_scan(re_span_t img, uint64_t text_start, uint64_t text_end, uint64_t entry_va,
                     re_arena_t *a, re_vec_t *out, re_goinfo_t *info);
+
+// Insert a function start for every symbol the walk does not already start at.
+// A function that covered the address is shortened so the starts do not overlap.
+bool re_go_seed(re_fscan_t *scan, const re_vec_t *syms, uint64_t text_end, re_arena_t *a);
 #ifdef __cplusplus
 }
 #endif
