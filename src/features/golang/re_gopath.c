@@ -5,7 +5,7 @@
 //           points at the function table is the one whose rows hold together, and the
 //           name table is the one the rows' names resolve in, so a layout this reader
 //           has not seen is refused rather than misread.
-#include "features/data/re_gopath.h"
+#include "features/golang/re_gopath.h"
 
 #include <string.h>
 

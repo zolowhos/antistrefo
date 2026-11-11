@@ -7,7 +7,7 @@
 #include "features/analysis/re_alt.h"
 #include "features/analysis/re_analyze.h"
 #include "features/code/re_func.h"
-#include "features/data/re_gopath.h"
+#include "features/golang/re_gopath.h"
 #include "features/lib/re_sigfile.h"
 #include "features/pe/re_format.h"
 #include "features/pe/re_pe.h"

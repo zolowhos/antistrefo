@@ -18,7 +18,7 @@ extern "C" {
 #include "features/code/re_jtable.h"
 #include "features/code/re_stack.h"
 #include "features/code/re_xref.h"
-#include "features/data/re_gopath.h"
+#include "features/golang/re_gopath.h"
 #include "features/data/re_regions.h"
 #include "features/data/re_strings.h"
 #include "features/flow/re_names.h"
