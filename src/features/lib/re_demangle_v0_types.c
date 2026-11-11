@@ -69,10 +69,10 @@ static bool const_print(re_v0_t *v, uint8_t type_tag, const v0_const_t *c) {
         return re_v0_puts(v, "0");
     if (type_tag == (uint8_t)'b')
         return re_v0_puts(v, c->value == 0 ? "false" : "true");
-    if (!c->fits || type_tag == 0 || c->n_digits == 0)
-        return re_v0_putn(v, c->digits, c->n_digits);
     if (c->negative && !re_v0_putc(v, '-'))
         return false;
+    if (!c->fits || type_tag == 0 || c->n_digits == 0)
+        return re_v0_putn(v, c->digits, c->n_digits);
     return re_v0_put_u64(v, c->value);
 }
 
@@ -88,12 +88,13 @@ bool re_v0_const(re_v0_t *v) {
         return re_v0_putc(v, '_');
     }
     if (re_v0_peek(v) == 'B') {
+        size_t bpos = v->pos;
         v->pos++;
         if (!re_v0_base62(v, &raw))
             return false;
         target = raw + v->base;
         keep = v->pos;
-        if (target >= v->n) {
+        if (target >= v->n || target >= bpos) {
             v->bad = true;
             return false;
         }
@@ -106,8 +107,17 @@ bool re_v0_const(re_v0_t *v) {
         return true;
     }
     tag = re_v0_peek(v);
-    if (!re_v0_type(v) || !const_data(v, &c))
-        return false;
+    // The type is what the value is, and the generic argument prints the value. Printing
+    // the type as well would turn 42 into i3242.
+    {
+        bool shown = v->skip;
+        bool ok;
+        v->skip = true;
+        ok = re_v0_type(v) && const_data(v, &c);
+        v->skip = shown;
+        if (!ok)
+            return false;
+    }
     return const_print(v, tag, &c);
 }
 
@@ -196,16 +206,34 @@ bool re_v0_generic_args(re_v0_t *v) {
     return re_v0_putc(v, '>');
 }
 
-// A type. Only the productions a symbol can carry into a name are read; a function type,
-// a trait object, or a splatted type is refused, because printing one wrongly would name
-// the wrong thing, and a refused symbol still shows what the linker wrote.
-bool re_v0_type(re_v0_t *v) {
-    uint8_t c;
-    bool value = false;
-    if (v->bad || v->depth >= RE_V0_MAX_DEPTH) {
+// A backref in type position is a type, including a basic type. Parsing it as a path
+// refuses every backref whose target is not a path tag.
+static bool type_backref(re_v0_t *v) {
+    uint64_t raw = 0;
+    uint64_t target;
+    size_t keep;
+    size_t bpos = v->pos;
+    v->pos++;
+    if (!re_v0_base62(v, &raw))
+        return false;
+    target = raw + v->base;
+    keep = v->pos;
+    if (target >= v->n || target >= bpos) {
         v->bad = true;
         return false;
     }
+    v->pos = (size_t)target;
+    if (!re_v0_type(v)) {
+        v->pos = keep;
+        return false;
+    }
+    v->pos = keep;
+    return true;
+}
+
+static bool type_body(re_v0_t *v) {
+    uint8_t c;
+    bool value = false;
     c = re_v0_peek(v);
     if (c >= 'a' && c <= 'z') {
         const char *name = kBasic[(size_t)(c - 'a')];
@@ -230,8 +258,188 @@ bool re_v0_type(re_v0_t *v) {
         return v->pos++, re_v0_ref_type(v, "*const ", false);
     if (c == 'O')
         return v->pos++, re_v0_ref_type(v, "*mut ", false);
+    if (c == 'B')
+        return type_backref(v);
     if (!re_v0_path(v, &value))
         return false;
     v->value = false;
+    return true;
+}
+
+// A type. Only the productions a symbol can carry into a name are read; a function type,
+// a trait object, or a splatted type is refused, because printing one wrongly would name
+// the wrong thing, and a refused symbol still shows what the linker wrote.
+bool re_v0_type(re_v0_t *v) {
+    bool ok;
+    if (v->bad || v->depth >= RE_V0_MAX_DEPTH) {
+        v->bad = true;
+        return false;
+    }
+    v->depth++;
+    ok = type_body(v);
+    v->depth--;
+    return ok && !v->bad;
+}
+
+static bool puny_digit(uint8_t c, uint32_t *d) {
+    if (c >= 'a' && c <= 'z')
+        *d = (uint32_t)(c - 'a');
+    else if (c >= 'A' && c <= 'Z')
+        *d = (uint32_t)(c - 'A');
+    else if (c >= '0' && c <= '9')
+        *d = (uint32_t)(c - '0') + 26u;
+    else
+        return false;
+    return true;
+}
+
+static uint32_t puny_adapt(uint32_t delta, uint32_t npoints, bool first) {
+    uint32_t k = 0;
+    delta = first ? delta / 700u : delta / 2u;
+    delta += delta / npoints;
+    while (delta > 455u) {
+        delta /= 35u;
+        k += 36u;
+    }
+    return k + (36u * delta) / (delta + 38u);
+}
+
+static bool puny_utf8(uint32_t cp, char *dst, size_t cap, size_t *n) {
+    unsigned need = 1;
+    char tmp[4];
+    if (cp >= 0xD800u && cp <= 0xDFFFu)
+        return false;
+    if (cp < 0x80u)
+        tmp[0] = (char)cp;
+    else if (cp < 0x800u) {
+        need = 2;
+        tmp[0] = (char)(0xC0u | (cp >> 6));
+        tmp[1] = (char)(0x80u | (cp & 0x3Fu));
+    } else if (cp < 0x10000u) {
+        need = 3;
+        tmp[0] = (char)(0xE0u | (cp >> 12));
+        tmp[1] = (char)(0x80u | ((cp >> 6) & 0x3Fu));
+        tmp[2] = (char)(0x80u | (cp & 0x3Fu));
+    } else if (cp < 0x110000u) {
+        need = 4;
+        tmp[0] = (char)(0xF0u | (cp >> 18));
+        tmp[1] = (char)(0x80u | ((cp >> 12) & 0x3Fu));
+        tmp[2] = (char)(0x80u | ((cp >> 6) & 0x3Fu));
+        tmp[3] = (char)(0x80u | (cp & 0x3Fu));
+    } else
+        return false;
+    if (*n + need > cap)
+        return false;
+    memcpy(dst + *n, tmp, need);
+    *n += need;
+    return true;
+}
+
+static bool puny_basic(const uint8_t *p, size_t n, size_t *cut, uint32_t *cps, uint32_t *ncp) {
+    size_t i;
+    size_t hy = n;
+    for (i = 0; i < n; i++) {
+        if (p[i] == (uint8_t)'-')
+            hy = i;
+    }
+    *ncp = 0;
+    if (hy == n) {
+        *cut = 0;
+        return true;
+    }
+    if (hy > 64u)
+        return false;
+    for (i = 0; i < hy; i++) {
+        if (p[i] >= 0x80u)
+            return false;
+        cps[i] = p[i];
+    }
+    *ncp = (uint32_t)hy;
+    *cut = hy + 1u;
+    return true;
+}
+
+static bool puny_one(const uint8_t *p, size_t n, size_t *cut, uint32_t *i, uint32_t bias) {
+    uint32_t w = 1;
+    uint32_t k = 36;
+    for (;;) {
+        uint32_t digit;
+        uint32_t t;
+        if (*cut >= n || !puny_digit(p[*cut], &digit))
+            return false;
+        (*cut)++;
+        if (digit > (0xffffffffu - *i) / w)
+            return false;
+        *i += digit * w;
+        t = k <= bias ? 1u : (k >= bias + 26u ? 26u : k - bias);
+        if (digit < t)
+            return true;
+        if (w > 0xffffffffu / (36u - t))
+            return false;
+        w *= 36u - t;
+        k += 36u;
+    }
+    return false;
+}
+
+static bool puny_insert(uint32_t *cps, uint32_t *ncp, uint32_t at, uint32_t cp) {
+    uint32_t n;
+    if (*ncp >= 64u || at > *ncp)
+        return false;
+    n = *ncp - at;
+    if (n)
+        memmove(cps + at + 1u, cps + at, (size_t)n * sizeof(uint32_t));
+    cps[at] = cp;
+    *ncp += 1u;
+    return true;
+}
+
+static bool puny_loop(const uint8_t *p, size_t n, size_t cut, uint32_t *cps, uint32_t *ncp) {
+    uint32_t bias = 72;
+    uint32_t nn = 128;
+    uint32_t i = 0;
+    bool first = true;
+    while (cut < n) {
+        uint32_t old = i;
+        uint32_t len;
+        if (!puny_one(p, n, &cut, &i, bias))
+            return false;
+        len = *ncp + 1u;
+        bias = puny_adapt(i - old, len, first);
+        first = false;
+        if (nn > 0xffffffffu - i / len)
+            return false;
+        nn += i / len;
+        i %= len;
+        if (!puny_insert(cps, ncp, i, nn))
+            return false;
+        i += 1u;
+    }
+    return true;
+}
+
+bool re_v0_puny(re_v0_t *v, re_str_t raw, re_str_t *decoded) {
+    uint32_t cps[64];
+    uint32_t ncp = 0;
+    uint32_t i;
+    size_t cut = 0;
+    size_t n = 0;
+    char buf[256];
+    char *copy;
+    if (!raw.p || raw.n == 0 || raw.n > 128u)
+        return false;
+    if (!puny_basic((const uint8_t *)raw.p, raw.n, &cut, cps, &ncp))
+        return false;
+    if (!puny_loop((const uint8_t *)raw.p, raw.n, cut, cps, &ncp) || ncp == 0)
+        return false;
+    for (i = 0; i < ncp; i++) {
+        if (!puny_utf8(cps[i], buf, sizeof(buf), &n))
+            return false;
+    }
+    copy = re_arena_strndup(v->out.arena, buf, n);
+    if (!copy)
+        return false;
+    decoded->p = copy;
+    decoded->n = n;
     return true;
 }

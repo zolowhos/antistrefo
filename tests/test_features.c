@@ -217,6 +217,7 @@ static void test_search(void) {
 static void test_demangle_msvc(void);
 static void test_demangle_rust(void);
 static void test_demangle_rust_tuple(void);
+static void test_demangle_rust_v0(void);
 
 static void test_demangle(void) {
     re_arena_t a;
@@ -274,6 +275,7 @@ static void test_demangle(void) {
     test_demangle_msvc();
     test_demangle_rust();
     test_demangle_rust_tuple();
+    test_demangle_rust_v0();
 }
 
 // Rust symbols. Every mangled name here is real: the simple ones are the symbols a real
@@ -358,6 +360,33 @@ static void test_demangle_rust_tuple(void) {
     re_arena_init(&a, 0);
     RE_CHECK(re_demangle(&a, kSym, strlen(kSym), &out));
     RE_CHECK_EQ_STR(out.p, kWant);
+    re_arena_free(&a);
+}
+
+// Specification vectors for the pieces the first reader left out: a const generic prints
+// its value, a type backref prints the type it points at, punycode prints the character,
+// and a closure or a shim keeps the tag the compiler wrote. A backref that points at
+// itself is refused. Dropping the backref resolution makes the repeated u8 fail.
+static void test_demangle_rust_v0(void) {
+    re_arena_t a;
+    re_str_t out;
+    static const struct {
+        const char *sym;
+        const char *want;
+    } kOk[] = {
+        {"_RINvC3foo3barKl2a_E", "foo::bar::<42>"},  {"_RINvC3foo3barKln2a_E", "foo::bar::<-42>"},
+        {"_RINvC3foo3barKb1_E", "foo::bar::<true>"}, {"_RINvC3foo3barhBb_E", "foo::bar::<u8, u8>"},
+        {"_RNCC3foos_0", "foo::{closure#1}"},        {"_RNSC3foos_4drop", "foo::{shim:drop#1}"},
+        {"_RNvC3foou7caf-dma", "foo::caf\xc3\xa9"},  {"_RNvC3baru4foo-", "bar::foo"},
+    };
+    size_t i;
+    re_arena_init(&a, 0);
+    for (i = 0; i < sizeof(kOk) / sizeof(kOk[0]); i++) {
+        RE_CHECK(re_demangle(&a, kOk[i].sym, strlen(kOk[i].sym), &out));
+        RE_CHECK_EQ_STR(out.p, kOk[i].want);
+    }
+    RE_CHECK(!re_demangle(&a, "_RB_", strlen("_RB_"), &out));
+    RE_CHECK(!re_demangle(&a, "_RINvC3foo3barhB_", strlen("_RINvC3foo3barhB_"), &out));
     re_arena_free(&a);
 }
 

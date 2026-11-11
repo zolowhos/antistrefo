@@ -57,6 +57,7 @@ bool re_v0_base62(re_v0_t *v, uint64_t *out);
 bool re_v0_decimal(re_v0_t *v, uint64_t *out);
 bool re_v0_disamb(re_v0_t *v, uint64_t *out);
 bool re_v0_ident(re_v0_t *v, uint64_t *dis, re_str_t *name);
+bool re_v0_puny(re_v0_t *v, re_str_t raw, re_str_t *decoded);
 bool re_v0_lifetime(re_v0_t *v, uint64_t *out);
 bool re_v0_lifetime_print(re_v0_t *v, uint64_t idx);
 bool re_v0_type(re_v0_t *v);

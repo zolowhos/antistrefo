@@ -68,6 +68,10 @@ bool re_v0_base62(re_v0_t *v, uint64_t *out) {
             d = (uint64_t)(c - 'A') + 36u;
         else
             break;
+        if (acc > (0xffffffffffffffffull - d) / 62u) {
+            v->bad = true;
+            return false;
+        }
         acc = acc * 62u + d;
         v->pos++;
     }
@@ -116,16 +120,14 @@ bool re_v0_disamb(re_v0_t *v, uint64_t *out) {
 }
 
 // identifier: an optional disambiguator, then the name as a length and its bytes. A
-// punycode identifier is refused rather than half decoded: it names the same item as its
-// UTF-8 spelling, and printing the punycode as if it were the name would be wrong.
+// leading "u" is punycode. The decoded spelling is the name. A punycode string that does
+// not decode is refused, because printing the encoding would name a different item.
 bool re_v0_ident(re_v0_t *v, uint64_t *dis, re_str_t *name) {
     uint64_t len = 0;
+    bool puny;
     if (!re_v0_disamb(v, dis))
         return false;
-    if (re_v0_eat(v, 'u')) {
-        v->bad = true;
-        return false;
-    }
+    puny = re_v0_eat(v, 'u');
     if (!re_v0_decimal(v, &len))
         return false;
     (void)re_v0_eat(v, '_'); // mandatory only when the bytes start with a digit or '_'
@@ -136,6 +138,12 @@ bool re_v0_ident(re_v0_t *v, uint64_t *dis, re_str_t *name) {
     name->p = (const char *)(v->p + v->pos);
     name->n = (size_t)len;
     v->pos += (size_t)len;
+    if (!puny)
+        return true;
+    if (!re_v0_puny(v, *name, name)) {
+        v->bad = true;
+        return false;
+    }
     return true;
 }
 
@@ -269,12 +277,15 @@ static bool path_backref(re_v0_t *v, bool *value) {
     uint64_t raw = 0;
     uint64_t target;
     size_t keep;
+    size_t bpos = v->pos;
     v->pos++; // 'B'
     if (!re_v0_base62(v, &raw))
         return false;
     target = raw + v->base;
     keep = v->pos;
-    if (target >= v->n) {
+    // A backref names an earlier element. One that lands on itself, or past the end, is
+    // not a reference, and following it would reprint the backref until the depth cap.
+    if (target >= v->n || target >= bpos) {
         v->bad = true;
         return false;
     }
