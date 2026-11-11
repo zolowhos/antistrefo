@@ -61,6 +61,8 @@ static bool slot_ptr(const re_pe_t *pe, uint32_t rva, uint32_t *out) {
 // code pointers from being reported as a class.
 bool re_vtable_col_at(const re_pe_t *pe, uint32_t rva, uint32_t *td_rva, uint32_t *bcd_rva) {
     uint32_t sig = 0, self = 0, td = 0, bcd = 0;
+    if (!pe)
+        return false;
     // Rva zero is the headers, never a locator. Zero filled data offers this
     // candidate on every scan, and the pSelf check cannot refuse it, because zero
     // reads back as zero and self == rva holds for free.
@@ -184,7 +186,7 @@ static uint32_t vtable_len(const re_pe_t *pe, const re_code_t *code, uint32_t rv
         if (!slot_ptr(pe, rva + n * 8u, &v))
             break;
         const re_pe_section_t *s = re_pe_section_at_rva(pe, v);
-        if (!s || !re_code_in_code(code, pe->image_base + v))
+        if (!s || !code || !re_code_in_code(code, pe->image_base + v))
             break;
         n++;
     }
@@ -192,14 +194,18 @@ static uint32_t vtable_len(const re_pe_t *pe, const re_code_t *code, uint32_t rv
 }
 
 bool re_vtable_entry(const re_pe_t *pe, const re_vtable_t *v, uint32_t i, uint32_t *out) {
-    if (i >= v->n_entries)
+    if (!pe || !v || !out || i >= v->n_entries)
         return false;
     return slot_ptr(pe, v->rva + i * 8u, out);
 }
 
 void re_vtable_scan(const re_pe_t *pe, const re_code_t *code, re_arena_t *a, re_vset_t *out) {
+    if (!out)
+        return;
     memset(out, 0, sizeof(*out));
     re_vec_init(&out->vtables, sizeof(re_vtable_t));
+    if (!pe || !a)
+        return;
     for (uint16_t si = 0; si < pe->n_sec; si++) {
         const re_pe_section_t *sec = &pe->sec[si];
         if (sec->chars & (RE_SEC_CODE | RE_SEC_EXEC))

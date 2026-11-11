@@ -465,7 +465,8 @@ re_test(ty)
 re_test(shape)
 re_test(print)
 re_test(eh)
-set_tests_properties(eh PROPERTIES
+re_test(cxx)
+set_tests_properties(eh cxx PROPERTIES
     ENVIRONMENT "RE_FIXTURES=${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
 add_test(NAME engine_elf
     COMMAND antistrefo decompile ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/elf_syms.bin --engine new)

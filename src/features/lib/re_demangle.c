@@ -257,11 +257,51 @@ static void it_type(it_t *s, const char **in) {
     s->ok = false;
 }
 
+static void it_name(it_t *s, const char **in);
+
+// K/V/r are cv-qualifiers on a nested name. C1/D1 are the constructor and
+// destructor, named from the class component already parsed. A second digit
+// is a form this parser does not know, so it fails instead of guessing.
+static bool it_special(it_t *s, const char **in) {
+    char c = **in;
+    const char *p;
+    re_str_t cls;
+    size_t n;
+    if (c == 'K' || c == 'V' || c == 'r') {
+        (*in)++;
+        it_name(s, in);
+        return true;
+    }
+    if (c != 'C' && c != 'D')
+        return false;
+    p = *in + 1;
+    if (p >= s->end || *p < '0' || *p > '4') {
+        s->ok = false;
+        return true;
+    }
+    if (p + 1 < s->end && p[1] >= '0' && p[1] <= '9') {
+        s->ok = false;
+        return true;
+    }
+    *in = p + 1;
+    n = RE_VEC_LEN(&s->subs);
+    if (n == 0 || !subs_get(s, (unsigned)(n - 1u), &cls)) {
+        s->ok = false;
+        return true;
+    }
+    if (c == 'D')
+        it_puts(s, "~");
+    it_putn(s, cls.p, cls.n);
+    return true;
+}
+
 static void it_name(it_t *s, const char **in) {
     if (*in >= s->end) {
         s->ok = false;
         return;
     }
+    if (it_special(s, in))
+        return;
     if (**in == 'N') {
         s->depth++;
         if (s->depth > IT_MAX_DEPTH) {
