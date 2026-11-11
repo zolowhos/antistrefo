@@ -359,8 +359,8 @@ void re_seed_irp(const re_pe_t *pe, const re_code_t *code, re_arena_t *a, re_vec
     re_vec_t ev;
     // A driver object only exists in the native subsystem. Anywhere else a run of
     // lea and store pairs is some other kind of table, and the names below would be
-    // the wrong names for it.
-    if (pe->subsystem != 1)
+    // the wrong names for it. A missing PE is not a driver either.
+    if (!pe || !code || !a || !out || pe->subsystem != 1)
         return;
     re_vec_init(&ev, sizeof(irp_ev_t));
     collect_irp(code, a, &ev);
