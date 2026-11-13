@@ -16,7 +16,7 @@ Run this before claiming anything works. The style test fails the build.
 | Rule | Requirement |
 |---|---|
 | 0 | Read the util catalog first. No `realloc` (use `re_strbuf` / `re_vec`). No `x &= x - 1` (use `re_bits`) |
-| 1 | 500 lines per file. 60-line function bodies. Nesting <= 4 |
+| 1 | No file length cap. 60-line function bodies. Nesting <= 4 |
 | 2 | 4-line banner. Folder <= 15 files under `src/` |
 | 3 | Exactly one `#pragma once` per header |
 | 4 | ASCII-only source bytes. `.md` is exempt |

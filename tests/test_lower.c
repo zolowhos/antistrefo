@@ -180,6 +180,10 @@ static void check_conditions(const re_disasm_t *dis, re_arena_t *a) {
 static void check_stack_and_casts(const re_disasm_t *dis, re_arena_t *a) {
     re_ir_func_t ir;
     static const uint8_t kPush[] = {0x55};                    // push rbp
+    static const uint8_t kPushImm8[] = {0x6A, 0x01};          // push 1
+    static const uint8_t kPushImm32[] = {0x68, 0x78, 0x56, 0x34, 0x12}; // push 0x12345678
+    static const uint8_t kTestAl[] = {0xA8, 0x01};            // test al, 1
+    static const uint8_t kTestEax[] = {0xA9, 0x02, 0x00, 0x00, 0x00}; // test eax, 2
     static const uint8_t kPop[] = {0x5D};                     // pop rbp
     static const uint8_t kMovsx[] = {0x48, 0x0F, 0xBF, 0xC1}; // movsx rax, cx
     static const uint8_t kMovzx[] = {0x0F, 0xB7, 0xC1};       // movzx eax, cx
@@ -191,6 +195,22 @@ static void check_stack_and_casts(const re_disasm_t *dis, re_arena_t *a) {
     RE_CHECK(find_op(&ir, RE_OP_STORE) != NULL);
     o = find_op(&ir, RE_OP_INTSUB);
     RE_CHECK(o != NULL && o->out.offset == 4); // rsp
+    re_ir_func_init(&ir);
+    re_ir_block_begin(&ir, a, RE_LT_ADDR, 2);
+    RE_CHECK(low1(a, dis, &ir, kPushImm8, sizeof(kPushImm8)) > 0);
+    RE_CHECK(find_op(&ir, RE_OP_STORE) != NULL);
+    re_ir_func_init(&ir);
+    re_ir_block_begin(&ir, a, RE_LT_ADDR, 5);
+    RE_CHECK(low1(a, dis, &ir, kPushImm32, sizeof(kPushImm32)) > 0);
+    RE_CHECK(find_op(&ir, RE_OP_STORE) != NULL);
+    re_ir_func_init(&ir);
+    re_ir_block_begin(&ir, a, RE_LT_ADDR, 2);
+    RE_CHECK(low1(a, dis, &ir, kTestAl, sizeof(kTestAl)) > 0);
+    RE_CHECK(ir.blocks[0].n_ops > 0);
+    re_ir_func_init(&ir);
+    re_ir_block_begin(&ir, a, RE_LT_ADDR, 5);
+    RE_CHECK(low1(a, dis, &ir, kTestEax, sizeof(kTestEax)) > 0);
+    RE_CHECK(ir.blocks[0].n_ops > 0);
     re_ir_func_init(&ir);
     re_ir_block_begin(&ir, a, RE_LT_ADDR, 1);
     RE_CHECK(low1(a, dis, &ir, kPop, 1) > 0);
@@ -307,7 +327,6 @@ static void check_gap(const re_disasm_t *dis, re_arena_t *a) {
     static const uint8_t kScas[] = {0xAE};
     static const uint8_t kCmpx[] = {0x48, 0x0F, 0xB1, 0xD8};
     static const uint8_t kFadd[] = {0xD8, 0xC1};
-    static const uint8_t kFld1[] = {0xD9, 0xE8};
     re_ir_func_t ir;
     const re_ir_op_t *o;
     re_ir_func_init(&ir);
@@ -345,8 +364,25 @@ static void check_gap(const re_disasm_t *dis, re_arena_t *a) {
     RE_CHECK(low1(a, dis, &ir, kFadd, sizeof(kFadd)) > 0);
     o = find_op(&ir, RE_OP_FADD);
     RE_CHECK(o && o->out.offset == 64 && o->in[1].offset == 65);
+}
+
+static void check_x87_const(const re_disasm_t *dis, re_arena_t *a) {
+    static const uint8_t kFldz[] = {0xD9, 0xEE};
+    static const uint8_t kFstp[] = {0xD9, 0x18};
+    static const uint8_t kFld1[] = {0xD9, 0xE8};
+    re_ir_func_t ir;
+    const re_ir_op_t *o;
     re_ir_func_init(&ir);
-    re_ir_block_begin(&ir, a, RE_LT_ADDR, 8);
+    re_ir_block_begin(&ir, a, RE_LT_ADDR, 2);
+    RE_CHECK(low1(a, dis, &ir, kFldz, sizeof(kFldz)) > 0);
+    o = find_op(&ir, RE_OP_CONST);
+    RE_CHECK(o && o->out.offset == 64 && o->const_val == 0);
+    re_ir_func_init(&ir);
+    re_ir_block_begin(&ir, a, RE_LT_ADDR, 2);
+    RE_CHECK(low1(a, dis, &ir, kFstp, sizeof(kFstp)) > 0);
+    RE_CHECK(find_op(&ir, RE_OP_STORE) != NULL);
+    re_ir_func_init(&ir);
+    re_ir_block_begin(&ir, a, RE_LT_ADDR, 2);
     RE_CHECK(low1(a, dis, &ir, kFld1, sizeof(kFld1)) == 0);
 }
 
@@ -364,6 +400,7 @@ int main(void) {
     check_misc(dis, &a);
     check_bits_and_vec(dis, &a);
     check_gap(dis, &a);
+    check_x87_const(dis, &a);
     re_arena_free(&a);
     return re_test_report("lower");
 }

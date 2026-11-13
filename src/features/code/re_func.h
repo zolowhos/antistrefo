@@ -106,6 +106,10 @@ typedef struct {
 // through a table are still found. Every record here was actually decoded.
 void re_func_scan(re_code_t *c, re_arena_t *a, re_fscan_t *out);
 
+// When the scan missed va, walk from there if it is an executable instruction
+// boundary. A mid-instruction or non-code address still returns NULL.
+const re_func_t *re_func_ensure(re_code_t *c, re_fscan_t *scan, re_arena_t *a, uint64_t va);
+
 void re_fscan_init(re_fscan_t *s);
 
 // Index of the function containing va, or -1. Functions do not overlap in a

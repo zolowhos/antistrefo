@@ -142,10 +142,19 @@ static uint8_t halt_kind(const re_insn_t *in) {
 // declares one. A walk that runs past the declared end is how the next function's
 // body ends up inside this function's record, and the unwind table is the only
 // statement of where a function stops that is not an inference.
+static uint64_t elf_end(const re_code_t *c, uint64_t start) {
+    re_image_bound_t b;
+    if (!c->image || !re_image_bound_covering(c->image, start, &b))
+        return 0;
+    if (b.va != start || b.end <= start)
+        return 0;
+    return b.end;
+}
+
 static uint64_t declared_end(walk_t *w, uint64_t start) {
     re_pe_unwind_t u;
     if (!re_code_pe(w->code))
-        return 0;
+        return elf_end(w->code, start);
     if (!re_pe_unwind_covering(re_code_pe(w->code), (uint32_t)(start - w->code->base), &u))
         return 0;
     if (w->code->base + u.begin != start || u.end <= u.begin)
@@ -338,10 +347,25 @@ static bool flow_trick(walk_t *w, re_func_t *f, const re_insn_t *in) {
     return true;
 }
 
+// A symbol or an FDE that starts here is another function. Falling into it is
+// how one recovered body swallows the next.
+static bool next_is_foreign(const re_code_t *c, uint64_t next, uint64_t self) {
+    const re_image_sym_t *s;
+    re_image_bound_t b;
+    if (!c->image || next == self)
+        return false;
+    s = re_image_symbol_at(c->image, next);
+    if (s && s->kind == 1 && s->va == next)
+        return true;
+    return re_image_bound_covering(c->image, next, &b) && b.va == next;
+}
+
 static void flow_insn(walk_t *w, fnwalk_t *s, re_func_t *f, const re_insn_t *in) {
     uint8_t halt;
     uint64_t next = in->addr + in->size;
     if (flow_trick(w, f, in))
+        return;
+    if (next_is_foreign(w->code, next, f->va))
         return;
     if (in->is_return)
         f->flags |= RE_FUNC_RET;

@@ -22,11 +22,13 @@ static dx_sum_t *find(dx_cache_t *c, uint64_t va) {
 }
 
 // Whether a block that leaves the function does so by a path that comes back to the
-// caller: a tail call or an indirect jump does, a halt or a noreturn call does not.
+// caller: a tail jump does, a halt or a call with nowhere left in this function does not.
 static bool exit_returns(const dx_fn_t *y, const dx_block_t *b) {
     if (b->i1 <= b->i0)
         return true; // a virtual exit: a conditional jump out, assumed to come back
     const re_insn_t *last = RE_VEC_PTR(&y->insns, re_insn_t, b->i1 - 1);
+    if (b->noret || last->is_call)
+        return false;
     if (last->is_branch && !last->is_call)
         return true;
     return !dx_ends_block(y, last); // the walk was cut short: nothing proves no return

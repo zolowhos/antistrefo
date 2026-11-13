@@ -6,11 +6,30 @@
 
 #include <string.h>
 
-static const char *gs_name(uint8_t w) {
-    return w == 1   ? "__readgsbyte"
-           : w == 2 ? "__readgsword"
-           : w == 4 ? "__readgsdword"
-                    : "__readgsqword";
+// 0x64 is fs, 0x65 is gs. A load with no recorded prefix keeps gs, which is what
+// the Microsoft cookie and the TEB use.
+static const char *seg_read(uint8_t w, unsigned seg) {
+    bool fs = seg == 0x64u;
+    if (w == 1)
+        return fs ? "__readfsbyte" : "__readgsbyte";
+    if (w == 2)
+        return fs ? "__readfsword" : "__readgsword";
+    if (w == 4)
+        return fs ? "__readfsdword" : "__readgsdword";
+    return fs ? "__readfsqword" : "__readgsqword";
+}
+
+static unsigned iop_seg(const dx_fn_t *x, re_varnode_t vn) {
+    for (uint32_t b = 0; b < x->nreal; b++) {
+        const re_ir_block_t *blk = x->b[b].ir;
+        for (size_t k = 0; blk && k < blk->n_ops; k++) {
+            const re_ir_op_t *op = &blk->ops[k];
+            if (op->op == RE_OP_VAR && op->out.space == RE_SPACE_IOP &&
+                op->out.offset == vn.offset && op->extra)
+                return op->extra;
+        }
+    }
+    return 0x65u;
 }
 
 // A frame slot read: a saved register coming back, a parameter's home or stack slot,
@@ -53,6 +72,8 @@ static bool load_slot(dx_em_t *e, int32_t off, uint8_t w, dx_val_t *out) {
         *out = dx_text(x->a, DX_P_UNARY, w, "(%s)%s", dx_type(w, false), n);
     else
         *out = dx_text(x->a, DX_P_UNARY, w, "*(%s *)&%s", dx_type(w, false), n);
+    if (sl->from_arg && w >= 8)
+        out->ent = (uint8_t)(dx_arg_reg(x, sl->from_arg - 1u) + 1u);
     out->mem = true;
     return true;
 }
@@ -79,7 +100,8 @@ void dx_op_load(dx_em_t *e, const re_ir_op_t *op) {
     dx_val_t v;
     dx_sv_t s = dx_frame_eval(x, &e->fr, op->in[0]);
     if (op->in[0].space == RE_SPACE_IOP) {
-        v = dx_text(x->a, DX_P_PRIMARY, w, "%s(0x%X)", gs_name(w), (unsigned)op->in[0].offset);
+        v = dx_text(x->a, DX_P_PRIMARY, w, "%s(0x%X)", seg_read(w, iop_seg(x, op->in[0])),
+                    (unsigned)op->in[0].offset);
         v.mem = true;
     } else if (!(s.stk && load_slot(e, s.off, w, &v))) {
         dx_val_t a = dx_read(e, op->in[0], 8, false);
@@ -88,9 +110,11 @@ void dx_op_load(dx_em_t *e, const re_ir_op_t *op) {
             v = dx_text(x->a, DX_P_PRIMARY, w, "%s", ix);
         else if (a.cst && w <= 8)
             v = dx_text(x->a, DX_P_PRIMARY, w, "%s", dx_global_name(x, (uint64_t)a.c, w, true));
-        else
+        else {
+            dx_mark_ptr(x, &a, w);
             v = dx_text(x->a, DX_P_UNARY, w, "*(%s *)%s", dx_type(w, false),
                         dx_paren(x, &a, DX_P_UNARY));
+        }
         v = dx_mix(e, v, &a, NULL);
         v.mem = true;
     }
@@ -116,6 +140,14 @@ static bool store_slot(dx_em_t *e, int32_t off, uint8_t w, dx_val_t val) {
         return true;
     dx_flush_mem(e);
     sl->used = off < first;
+    if (val.ent) {
+        int pos = dx_arg_pos(x, val.ent - 1u);
+        if (pos >= 0 && (unsigned)pos < DX_MAX_ARGS) {
+            sl->from_arg = (uint8_t)pos + 1;
+            if (x->pp[pos])
+                sl->ptr = x->pp[pos];
+        }
+    }
     uint8_t sw = sl->w;
     const char *n = slot_ref(x, sl, off, &sw);
     if (w == sw || off >= first)
@@ -134,18 +166,21 @@ void dx_op_store(dx_em_t *e, const re_ir_op_t *op) {
         return;
     dx_val_t a = dx_read(e, op->in[2], 8, false);
     dx_flush_mem(e);
-    if (op->in[2].space == RE_SPACE_IOP)
-        dx_stmt(e, "__writegs%s(0x%X, %s);",
+    if (op->in[2].space == RE_SPACE_IOP) {
+        bool fs = iop_seg(x, op->in[2]) == 0x64u;
+        dx_stmt(e, "__write%s%s(0x%X, %s);", fs ? "fs" : "gs",
                 w == 8   ? "qword"
                 : w == 4 ? "dword"
                          : "byte",
                 (unsigned)op->in[2].offset, dx_str(x, &val));
-    else if (indexed(e, &a, w))
+    } else if (indexed(e, &a, w))
         dx_stmt(e, "%s = %s;", indexed(e, &a, w), dx_at_width(x, &val, w, false));
     else if (a.cst)
         dx_stmt(e, "%s = %s;", dx_global_name(x, (uint64_t)a.c, w, true),
                 dx_at_width(x, &val, w, false));
-    else
+    else {
+        dx_mark_ptr(x, &a, w);
         dx_stmt(e, "*(%s *)%s = %s;", dx_type(w, false), dx_paren(x, &a, DX_P_UNARY),
                 dx_at_width(x, &val, w, false));
+    }
 }

@@ -57,12 +57,14 @@ bool dx_decompile(const re_decomp_t *d, const re_func_t *f, const re_stack_t *st
     x.st = st;
     x.code = d->code;
     x.a = d->arena;
-    x.cc = st && st->cc ? st->cc : RE_CC_MS64;
+    // The image (or the stack pass) already chose. Do not invent ms64 for unknown.
+    x.cc = st ? st->cc : RE_CC_UNKNOWN;
     re_vec_init(&x.vars, sizeof(dx_var_t));
     if (!dx_build(&x))
         return false;
     re_flow_stat_init(&fl, x.a);
     re_flow_apply(&x.ir, x.code, x.a, &fl);
+    dx_drop_canary(&x);
     dx_refresh(&x);
     drop_probes(&x);
     dx_consts(&x);
@@ -70,6 +72,8 @@ bool dx_decompile(const re_decomp_t *d, const re_func_t *f, const re_stack_t *st
     dx_facts(&x);
     dx_usecount(&x);
     dx_emit_all(&x);
+    dx_split_epilogue(&x);
+    dx_fold_stream(&x);
     stack_strings(&fl, out);
     dx_print(&x, out);
     return true;

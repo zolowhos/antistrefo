@@ -1,0 +1,174 @@
+---
+name: DecBench gap plan
+overview: "Close the DecBench gap in the order the run supports: measure on a held-out corpus first, then fix ABI, ELF facts, lifting, and compiler artifacts on the live emitter, and only then replace structuring and types. Every rule comes from the ABI or from compiler behavior, and a change stays only if the held-out set improves without regressing a perfect function."
+todos:
+  - id: measure
+    content: Full DecBench corpus, project held-out split, a PE regression guard, and an attribution script that reproduces the sample-set failure counts before any emitter change.
+    status: pending
+  - id: frontend
+    content: Calling convention from the image (ELF SysV, PE Microsoft x64), ELF import xrefs, noreturn through __stack_chk_fail, and function seeds from symbols, .eh_frame, and an on-demand walk.
+    status: pending
+  - id: lifter
+    content: Rank unlifted mnemonics and lift leave, pxor, fldz/fstp, test al/eax with an immediate (A8/A9), and find why push imm still prints as __asm, until development __asm is zero.
+    status: pending
+  - id: artifacts
+    content: Remove stack canaries by the TLS compare pattern, print fs versus gs correctly, drop callee-saved save/restore, and fold parameter copies.
+    status: pending
+  - id: cfg
+    content: Undo the compiler's CFG transformations on the live dx_ graph, one at a time, each kept only if held-out GED improves. O0 first, then O2.
+    status: pending
+  - id: pipeline
+    content: Real SSA (versioned varnodes, any number of predecessors) and expression trees under the same printer. Needed for types and recompilation, not for GED.
+    status: pending
+  - id: types
+    content: Parameters by ABI position first, then the line-to-address map, generated libc prototypes, basic inference, and declared globals.
+    status: pending
+isProject: false
+---
+
+# Compete with IDA on DecBench
+
+The kit scores [`dx_decompile`](src/features/dec/core/re_dcx_main.c), which [`re_cmd_decompile_new`](src/cli/cmds/edit/re_engine_cmd.c) calls through `re_decompile_func`. [`src/features/hl/`](src/features/hl) is unit-tested and unwired: [`re_hl_struct.c`](src/features/hl/re_hl_struct.c) treats every back edge as a loop, and [`re_hl_print.c`](src/features/hl/re_hl_print.c) prints `store`. Do not point `--engine new` at that printer.
+
+[`src/features/type/`](src/features/type) already exists as an intern table and a C declaration checker. It does not infer types into the emitter.
+
+Two lifts look done in the source and are not done in the output. The emitter prints `__asm` only when an instruction lowered to zero ops ([`emit_block`](src/features/dec/emit/re_dcx_emit.c)), so every `__asm` line is a failed lowering, never a consumer bug.
+
+- `test al, imm8` and `test eax, imm32` (opcodes `A8` and `A9`) have no lowering. [`lower_one`](src/features/disasm/re_x64_lower.c) handles `84`/`85`, and [`x64_lower3_map0`](src/features/disasm/re_x64_lower3.c) handles `F6`/`F7` /0. Compilers prefer the short `A8` form, which is why the output has `__asm { test al, 0x1 }` followed by `if (!ZF)`.
+- `push imm` has a lowering in [`lower_push`](src/features/disasm/re_x64_lower2.c), and the output still has `__asm { push 0x1 }` (bin_009, bin_058, bin_092, bin_093). [`test_lower.c`](tests/test_lower.c) only covers `push rbp`. Write the failing test for `6A 01` and `68 imm32` first, then find where the dispatch or the immediate fails.
+
+Current sample-set numbers, from [docs/decbench-notes.md](docs/decbench-notes.md): Union 15.4% (19/123) against IDA 9.2 at 26.8% on the same 123. Eighteen of the 19 perfect functions are GED hits.
+
+## What moves the score
+
+Union is the share of functions perfect on at least one metric. On this sample IDA is perfect on types for 7% and on bytes for 3%, so Union is almost entirely GED, for IDA and for us. The order of work follows from that.
+
+GED compares the CFG of the original source with the CFG Joern builds from our C text. It reads topology only. Two consequences:
+
+- A `goto` does not cost anything by itself. `if (c) goto L;` and a structured `if` give the same graph. Rewriting gotos into nicer C without changing the graph moves GED by zero.
+- What costs is every place the binary's graph differs from the source's graph: canary branches, code decoded past a noreturn call, tails the compiler duplicated or merged, rotated loops, switches lowered to compare trees, inlined bodies. Those have to be undone on the graph. Output Joern cannot parse (`__asm { ... }`, bare register names) also costs, because the function then has no graph or the wrong one.
+
+So phase 5 is about the graph, and SSA with expression trees is a separate track that pays off in types and recompilation.
+
+```mermaid
+flowchart LR
+  image[re_image_open]
+  scan[re_func_scan]
+  facts[cc xrefs noreturn]
+  lift[x64_lower]
+  art[canary saves copies]
+  cfgfix[undo compiler CFG changes]
+  struct[existing structurer]
+  print[dx_print]
+  ssa[SSA and expression trees]
+  types[types and sites]
+  image --> scan --> facts --> lift --> art --> cfgfix --> struct --> print
+  art --> ssa --> types --> print
+```
+
+## Rules that apply to every phase
+
+- A change states a rule from the SysV or Microsoft x64 ABI, or from a documented compiler pattern. It does not key on a binary, an address, or a function name.
+- Each rule gets a synthetic test built from a fresh compiler invocation (gcc or clang, SysV, `-fstack-protector-strong` where the rule is about canaries). Pin the C text, not a count.
+- Keep a change only when the held-out Union and GED both move the right way and every function that was perfect before the change is still perfect.
+- IDA rows in `function_results.json` rank failure classes on the development set only. They are not expected output.
+- Hostile or unreadable bytes still produce no invented function, edge, or type.
+- DecBench is gcc on Linux ELF. The product target is Windows x64 DLLs and drivers. A change that helps ELF and hurts PE is rejected: the PE guard in phase 1 must not regress.
+- Published DecBench submissions are yours to review and send. Nothing here submits results.
+
+## 1. Measurement
+
+The sample kit is 250 functions and 123 scored bodies. That is too small to tune on, and the published CFG path does not score types.
+
+- Add a corpus builder under `scripts/decbench/` that, in WSL or Docker, materializes the published DecBench tree (binaries plus source CFGs). Outputs stay under `scripts/decbench/out/` and stay gitignored. [run_kit.py](scripts/decbench/run_kit.py) already drives one x86-64 address through `--engine new`; extend it to the full tree and to record the JSON, including `cc` and the body.
+- Commit a project split, not a function split. Hold out whole projects (for example a fixed subset of the tree such as openssh, rsyslog, and shadow). Development is everything else. Report only held-out Union, GED, and, once sites exist, type match. The 123-file sample stays a smoke check.
+- Add an attribution script that reads each body and emits one tag row: `ms64` on an ELF, bare register name, canary compare or `__readgsqword` / `__readfsqword`, `__asm` with the mnemonic, goto count, body continues past a noreturn call, parameter count versus the ABI, `no function at`. Rank tags on the development set. Use that ranking to decide which mnemonic or artifact to do next. Do not hand-edit a body to match IDA.
+
+- Choose the held-out projects once, before reading any of their output, and do not open their bodies while tuning. Only their numbers are read.
+- Report O0 separately. At O0 the compiler has changed almost nothing except adding the canary, so an O0 function that is not GED 0 is a bug in our front end or printer, not a structuring problem. O0 GED is the first number to drive toward IDA's.
+- Add a per-function diff against the IDA rows on the development set: functions where IDA is GED 0 and we are not, sorted by our GED. Small distances (10 or less) are the next wins. This ranks work. It is not expected output.
+- Type match needs DWARF, so it runs only on the full tree, not on the published source-CFG path. Byte match needs the matching gcc in the same WSL or Docker image.
+- PE guard: run [`scripts/quality.py`](scripts/quality.py) and the existing CTest decompiler suites before and after each change, and save the baseline now. Add a small set of MSVC and clang-cl functions with pinned C text so an ELF-driven change that breaks Microsoft x64 output fails a test.
+
+Gate: the script reproduces the known sample-set classes (about 109 `ms64` headers, about 60 canary sites, 32 misses, `__asm` in 43 files, 1,249 gotos) before any decompiler change.
+
+## 2. Front-end facts
+
+These land in the live path, before `dx_decompile`.
+
+**Calling convention.** [`re_stack_analyze`](src/features/code/re_stack.c) scores registers per function and, on a tie or on no hits, leaves `RE_CC_UNKNOWN`. [`dx_decompile`](src/features/dec/core/re_dcx_main.c) then sets `x.cc` to `RE_CC_MS64`. ELF never calls the PE force in `re_stack_apply_image`. Rule: the image decides. ELF x86-64 is the SysV AMD64 psABI (rdi, rsi, rdx, rcx, r8, r9). A PE is Microsoft x64 for every PE, not only the ones that import ntoskrnl, which is all `re_stack_apply_image` forces today. The per-function register score then only counts parameters inside that convention. There is no per-function override in this phase: `push rsi` in a Microsoft prologue is a read before a write, and a SysV function that ignores its first three arguments reads rcx first, so the override rule misfires in both directions. `ms_abi` functions inside an ELF are rare and can come later with explicit evidence. Unknown no longer becomes `ms64`. Update [`test_stack.c`](tests/test_stack.c) and [`test_dc_abi.c`](tests/test_dc_abi.c) so an ELF-shaped body with no distinctive arg reads is SysV, and a Windows subsystem image stays `ms64`.
+
+**ELF imports and xrefs.** PLT and GOT names are already `re_image_imp_t` slots from [`re_elf_sym.c`](src/features/elf/re_elf_sym.c), queried by [`re_image_import_slot`](src/features/image/re_image.h). [`xrefs()`](src/cli/cmds/edit/re_engine_cmd.c) builds a real set only for PE and leaves ELF empty, so calls print as `sub_3600()`. Add an image xref build that names a direct or PLT call when the target is an import slot or a function symbol. Keep the PE builder. The decompiler then uses the existing name lookup in [`dx_proto_at`](src/features/dec/core/re_dcx_facts.c).
+
+**Noreturn.** [`kNoReturn`](src/features/dec/core/re_dcx_walk.c) already stops a walk, but it has no `__stack_chk_fail` or `__stack_chk_fail_local`, and an unnamed PLT call never matches. Rule: a call is noreturn when its resolved import or symbol is on the known compiler and libc list (`abort`, `exit`, `_exit`, `__stack_chk_fail`, `__assert_fail`, `pthread_exit`, and the Windows names already listed), or when every path in the callee ends in such a call. Propagate that through callers the scanner already marks `RE_FUNC_NORETURN`, so a failing canary edge cannot fall into the next function. This is the `bin_005.c` overrun.
+
+**Seeds and on-demand walk.** [`re_func_scan`](src/features/code/re_func.c) queues only ELF entry points. [`name_syms`](src/cli/cmds/edit/re_engine_cmd.c) renames a function that was already found. `.eh_frame` ranges are already `im->bounds` via [`re_elf_eh_bounds`](src/features/elf/re_elf_eh.c) and are not seeds. Queue function symbols (`kind == 1`) and FDE starts the same way PE exports are queued, after ordinary entries, so a seed inside an already-found function is skipped. When the command asks for an address the table does not cover, and that address is an executable instruction boundary (symbol, FDE start, or a valid decode not inside a recovered function), walk from there and insert the function. A mid-instruction or non-executable address still returns `no function at`.
+
+## 3. Lifter coverage
+
+Rank unlifted mnemonics with the attribution script over the development set. Lift in that order until the development `__asm` count from missing lifts is zero. Known gaps, from the lowerers:
+
+- `leave`: `mov rsp, rbp` then `pop rbp`.
+- `pxor` / the `0F EF` form: xor of the two xmm operands. It is decoded and not lowered in [`re_x64_lower_simd.c`](src/features/disasm/re_x64_lower_simd.c).
+- `fldz` and `fstp`: x87 stack push of +0.0 and a pop store. [`re_x64_lower_gap.c`](src/features/disasm/re_x64_lower_gap.c) only lowers a slice of `D8`/`DC` arithmetic. `fld1` is an existing negative test in [`test_lower.c`](tests/test_lower.c); extend that file with the forms the corpus actually ranks, and do not lift an encoding the test says must fail unless the new semantics are pinned.
+- `test al, imm8` (`A8`) and `test eax/rax, imm32` (`A9`): no ModRM byte, the operand is the accumulator. Lower them as the same flag pair `lower_test_imm` records for `F6`/`F7`.
+- `push imm8` (`6A`) and `push imm32` (`68`): the lowering exists and the output shows it failing. Pin both encodings in a test, then fix the path.
+- The count in each function's header line (`N instruction(s) not lifted`) is the measure. The target is zero across the development set, and a lowering that fails must still print `__asm`, never nothing.
+
+Each new lowering is checked against the instruction's CPU effect (operands, flags, x87 stack depth), with a fixture assembled from the mnemonic, not from a kit address.
+
+## 4. Compiler artifacts
+
+Remove these in [`dx_decompile`](src/features/dec/core/re_dcx_main.c) after facts and before emit, beside the existing stack-probe deletion.
+
+- **Canary.** A TLS load stored to a stack slot on entry, compared with the same TLS slot on a path to a return, whose failing edge calls a noreturn (`__stack_chk_fail` on SysV, `__report_gsfailure` on Microsoft x64). SysV x86-64 reads `fs:0x28`. Microsoft x64 reads `gs:0x28` or the security cookie. Delete the store, the compare, and the failing edge. The source has no such branch, so the CFG node must go or GED cannot be 0. The rule fires only when all of it holds: both loads read the same TLS offset, the slot has no other write and its address does not escape, and the failing edge reaches nothing but the noreturn call. gcc at `-O2` writes the compare as `sub rax, fs:0x28; jne`, so match the semantics, not one instruction shape. If any part fails, leave the code as it is.
+- **Segment name.** [`dx_op_load`](src/features/dec/emit/re_dcx_mem.c) always prints `__readgsqword`. The decoder already records fs versus gs. The printer uses that segment. After the canary rule matches, the load is not printed at all.
+- **Callee-saved save and restore.** [`dx_facts_entry`](src/features/dec/core/re_dcx_entry.c) and `kill_saves` already drop some spills. Generalize to a matched save at entry and restore before return for the ABI's callee-saved set. On SysV that set is rbx, rbp, r12-r15, not rsi and rdi. The wrong convention is why those two become locals today.
+- **Parameter copies.** A copy, on entry, of an incoming argument register into a stack slot or another register is that parameter. Print the parameter, not `v3 = edi` and not a bare `rsi`.
+
+## 5. Control flow graph
+
+This decides whether Union passes IDA. The 1,249 gotos are a symptom: each marks a place where the binary's graph no longer has the source's shape. The live structurer in [`re_dcx_struct.c`](src/features/dec/struct/re_dcx_struct.c), [`re_dcx_loop.c`](src/features/dec/struct/re_dcx_loop.c), and [`re_dcx_merge.c`](src/features/dec/struct/re_dcx_merge.c) already emits `if`, `while`, `do`, and `switch`. It stays. The work is a set of graph rewrites that run in [`dx_decompile`](src/features/dec/core/re_dcx_main.c) between `dx_build` and the structurer, in new files under `src/features/dec/` (keep every directory at 15 files or fewer).
+
+Each rewrite is one compiler transformation run backward, lands alone, and is kept only if held-out GED improves. Order them by what the attribution script and the IDA diff show. The candidates, from the SAILR study of gcc:
+
+- Tail duplication and return merging. The compiler copies a short tail into each predecessor, or merges every `return` into one block. [`small_return`](src/features/dec/struct/re_dcx_struct.c) already re-prints a short return; make the choice match what source usually has, and measure both directions.
+- Cross-jumping. Identical statement runs at the end of two branches were merged into one shared block that both jump to. Split it back when the runs are the same statements and the result is a structured region.
+- Jump threading. A branch on a value already decided on that path was bypassed, which leaves an edge into the middle of a region.
+- Loop rotation. `while (c) body` compiled as a guard plus `do body while (c)`. When the guard and the latch test the same condition, print one `while`.
+- Switch lowering. A compare tree or a two-level table that came from one `switch`. Rebuild the `switch` when the comparisons are against constants on one value.
+- Short-circuit conditions. Joern gives `a && b` its own graph shape, so merged conditions ([`dx_merge_conds`](src/features/dec/core/re_dcx.h)) must be merged exactly where the source would have them. Check on O0 pairs how Joern graphs each form before tuning this.
+- Noreturn tails. A call that does not return ends its block with no successor. Phase 2 supplies the fact; the graph must drop the fallthrough edge.
+
+Start with O0 until our O0 GED rate is at least IDA's, then O2-noinline, then O2. Inlined bodies at O2 cannot be un-inlined without knowing the callee; leave them.
+
+Wrong control flow is still a reject. Every rewrite checks its own precondition and does nothing when it fails. A region that does not validate stays a goto, not a guessed `while`.
+
+## 5b. SSA and expression trees
+
+This does not move GED. It is what types, recompilable C, and the Go and Rust plans need, so it runs as its own track and must not block phase 5.
+
+[`re_hl_ssa.c`](src/features/hl/re_hl_ssa.c) is a starting sketch, not SSA yet:
+
+- `re_varnode_t` has no version field, so two definitions of rax are the same varnode and nothing is renamed. Add a version (or a definition id) to the IR, or keep a side table from use to reaching definition.
+- A phi holds four inputs (`in[4]`), and `fill_block` returns false for a join with more than four predecessors. A switch join has more. Phi inputs need their own storage.
+- Reaching definitions are found by walking immediate dominators only. That is right for a renaming walk over the dominator tree with a stack per variable, and wrong as written when a definition sits on one branch of a diamond.
+
+Then an expression tree over the SSA values, feeding the existing printer. Do not grow a second printer and do not call `re_hl_print`. Switch [`re_cmd_decompile_new`](src/cli/cmds/edit/re_engine_cmd.c) to the tree-fed path only when held-out GED is unchanged and type match or byte match improves; until then the command keeps the text emitter.
+
+## 6. Types and recompilable C
+
+Expect little Union from this phase: IDA is perfect on types for about 7% of functions and on bytes for about 3%. It matters for the product more than for the score, so keep it last and small.
+
+For a tool submitted from outside, DecBench matches variables in three steps: arguments by ABI position, stack variables by calibrated frame offset, and the rest by instruction address when a line map is supplied (by exact name when it is not). So the first step needs no map at all: once phase 2 and phase 4 give SysV parameters in the right positions, argument types start scoring. Do that first.
+
+Then the map. The old command writes `re_dc_site_t` in [`re_cmds4.c`](src/cli/cmds/re_cmds4.c). The new command's `emit()` does not. Restore it on the new JSON, and check what the kit's `results.json` accepts for line maps and variables before building anything around it; [run_kit.py](scripts/decbench/run_kit.py) writes only the function-to-address table today.
+
+- Generate a libc prototype table from headers (the same shape as [`re_dc_ptab_crt.c`](src/features/dec/proto/re_dc_ptab_crt.c)), keyed by import name, with SysV argument widths. No per-binary prototypes.
+- Minimal inference in the existing type module: pointer versus integer from a dereference, width from the access, signedness from a signed operator. Locals stay `uintN_t` when nothing narrower is known. Wrong types are acceptable.
+- Declare ELF object symbols and named GOT slots as globals so the printer stops emitting `qword_` / `dword_` and `return rax` once the return value has a type.
+- Callees resolved in phase 2 print with their prototype. A noreturn prototype agrees with the walk.
+
+## What this does not do
+
+No Tier A decompiler, no debugger, no STL recognition, no special case for a kit id. ARM and 32-bit stay out of this score. The deep pass keeps writing `.asdb` from whatever emitter the command has switched to, after the gate.

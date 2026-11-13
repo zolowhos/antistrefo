@@ -1,0 +1,14 @@
+# split.json - held-out DecBench projects locked before tuning.
+# Module: tool (JSON).
+# Owns: the project names excluded from development attribution and ranking.
+# Depends: attribute.py, ida_diff.py. Bodies of these projects are not opened while tuning.
+{
+  "schema": "antistrefo/decbench-split/1",
+  "note": "Held-out projects chosen once before tuning. Report only held-out numbers.",
+  "held_out": [
+    "openssh-portable",
+    "rsyslog",
+    "shadow"
+  ],
+  "development": "all other projects in the DecBench tree"
+}

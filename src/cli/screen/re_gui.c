@@ -47,22 +47,6 @@ static bool funcs_ready(const gui_t *g) {
     return g->fana_ready && re_analysis_pass(&g->an, RE_PASS_FUNCS) != NULL;
 }
 
-static bool ensure_funcs(gui_t *g, re_arena_t *a, re_gui_funcs_t *list) {
-    char msg[160];
-    if (!g->fana_ready)
-        return false;
-    if (funcs_ready(g))
-        return true;
-    if (!re_analysis_ensure(&g->an, RE_PASS_SYMBOLS))
-        return false;
-    list->n = 0;
-    re_gui_funcs_fill(list, a, &g->an);
-    snprintf(msg, sizeof(msg), "recovered %zu functions%s", RE_VEC_LEN(&g->an.scan.funcs),
-             g->an.scan.truncated ? " (stopped: out of memory)" : "");
-    re_console_push(&g->console, msg);
-    return true;
-}
-
 static void body_for(gui_t *g, re_arena_t *a, re_gui_listing_t *ls, re_gui_pseudo_t *ps, size_t sel,
                      uint16_t rows) {
     static const char *kMapOnly[] = {"function recovery failed"};
@@ -168,6 +152,7 @@ static bool load_file(gui_t *g, re_arena_t *a, re_gui_funcs_t *list, re_gui_pseu
     size_t n = 0;
     g->classes_ready = false;
     g->page_off = 0;
+    re_gui_load_stop(g);
     re_gui_stop_deep(g);
     if (g->fana_ready) {
         re_analysis_close(&g->an);
@@ -194,6 +179,7 @@ static bool load_file(gui_t *g, re_arena_t *a, re_gui_funcs_t *list, re_gui_pseu
     list->n = 0;
     re_gui_funcs_fill(list, a, &g->an);
     re_mcp_live_note_load(&g->console, path, &g->an, g->sel);
+    re_gui_load_begin(g);
     g->want_analyze = true;
     return true;
 }
@@ -319,33 +305,22 @@ static void feed_pointer(gui_t *g, re_screen_t *frame, const re_ev_t *ev) {
     re_ui_pointer(&g->ui, frame, ev->row, ev->col, RE_UI_DOWN);
 }
 
-static bool turn(gui_t *g, re_arena_t *a, re_screen_t *frame, re_gui_funcs_t *list,
-                 re_gui_listing_t *ls, re_gui_pseudo_t *ps) {
-    if (g->want_analyze) {
-        g->want_analyze = false;
-        (void)ensure_funcs(g, a, list);
-        re_gui_arm_deep(g);
-        g->repaint = true;
-    }
-    re_gui_pump_deep(g, a, list);
-    if (list->n && g->sel >= list->n)
-        g->sel = list->n - 1u;
-    if (g->loaded)
-        re_mcp_live_note_sel(&g->an, g->sel, true);
+static void paint_main(gui_t *g, re_arena_t *a, re_screen_t *frame, re_gui_funcs_t *list,
+                       re_gui_listing_t *ls, re_gui_pseudo_t *ps) {
+    re_gui_menu_ctx_t mc = {&g->sel,      list->n,       &g->tab,    RE_PAGE_COUNT, &g->page_off,
+                            &g->repaint,  &g->quit,      &g->syntax, &g->color,     &g->menu_open,
+                            g->open_zone, &g->menu_zone, &g->menu_n, &g->console};
     re_gui_funcs_fit(list, re_layout_body_rows(frame->rows));
     body_for(g, a, ls, ps, g->sel, frame->rows);
     compose(frame, g, list);
-    {
-        re_gui_menu_ctx_t mc = {&g->sel,      list->n,       &g->tab,      RE_PAGE_COUNT,
-                                &g->page_off, &g->repaint,   &g->quit,     &g->syntax,
-                                &g->color,    &g->menu_open, g->open_zone, &g->menu_zone,
-                                &g->menu_n,   &g->console};
-        re_gui_menu_draw(frame, &mc);
-        bind_actions(g);
-        re_gui_menu_bind(&g->ui, &mc);
-    }
+    re_gui_menu_draw(frame, &mc);
+    bind_actions(g);
+    re_gui_menu_bind(&g->ui, &mc);
     frame->tui.color = g->color && re_tui_want_color();
     re_ui_mark(&g->ui, frame, (uint8_t)RE_ST_HOVER, (uint8_t)RE_ST_PRESS);
+}
+
+static void blit(gui_t *g, re_screen_t *frame) {
     if (g->repaint || !g->draw.valid)
         re_draw_full(&g->draw, frame);
     else
@@ -355,9 +330,11 @@ static bool turn(gui_t *g, re_arena_t *a, re_screen_t *frame, re_gui_funcs_t *li
         re_draw_home(&g->draw, 0, 0);
         re_term_write(&g->term, g->draw.out.p, g->draw.out.len);
     }
+}
 
+static bool turn_input(gui_t *g, re_arena_t *a, re_screen_t *frame) {
     re_ev_t ev;
-    if (!re_term_wait(&g->term, &ev, 250u)) {
+    if (!re_term_wait(&g->term, &ev, g->loading ? 50u : 250u)) {
         uint16_t nr = 0, nc = 0;
         re_term_size(&nr, &nc);
         if (nr != frame->rows || nc != frame->cols)
@@ -371,10 +348,41 @@ static bool turn(gui_t *g, re_arena_t *a, re_screen_t *frame, re_gui_funcs_t *li
         return re_draw_resize(&g->draw, a, nr, nc) &&
                re_screen_init(frame, a, &g->draw.out, nr, nc);
     }
+    if (g->loading) {
+        if (ev.kind == RE_EV_KEY && (ev.key == 'q' || ev.key == 'Q' || ev.key == RE_KEY_ESCAPE))
+            g->quit = true;
+        return !g->quit;
+    }
     if (ev.kind == RE_EV_MOUSE)
         feed_pointer(g, frame, &ev);
     apply(g, &ev);
     return !g->quit;
+}
+
+static bool turn(gui_t *g, re_arena_t *a, re_screen_t *frame, re_gui_funcs_t *list,
+                 re_gui_listing_t *ls, re_gui_pseudo_t *ps) {
+    if (g->want_analyze) {
+        g->want_analyze = false;
+        if (!g->loading)
+            re_gui_load_begin(g);
+        re_gui_analyze_start(g);
+        g->repaint = true;
+    }
+    (void)re_gui_analyze_pump(g, a, list);
+    re_gui_pump_deep(g, a, list);
+    if (list->n && g->sel >= list->n)
+        g->sel = list->n - 1u;
+    if (g->loaded && !g->loading && !g->analyze_running)
+        re_mcp_live_note_sel(&g->an, g->sel, true);
+    if (g->loading) {
+        re_gui_load_paint(frame, g);
+        re_gui_load_advance(g);
+        g->repaint = true;
+    } else {
+        paint_main(g, a, frame, list, ls, ps);
+    }
+    blit(g, frame);
+    return turn_input(g, a, frame);
 }
 
 bool re_gui_wants_file(const char *arg) {
@@ -434,6 +442,7 @@ int re_cmd_gui(re_ctx_t *ctx, const char *path, int argc, char **argv) {
             }
         }
     }
+    re_gui_load_stop(&g);
     re_gui_stop_deep(&g);
     re_term_close(&g.term);
     re_mcp_side_stop();

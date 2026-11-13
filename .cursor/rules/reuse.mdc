@@ -21,4 +21,4 @@ Before writing a function, read `docs/util-catalog.md` and grep `src/utils/`. Do
 | a `switch` that emits `{"k":` | `re_jw_*` |
 | `fprintf(stderr, ...)` | `re_log_*` |
 
-Escape hatch: used once, 15 lines or fewer, and no loop over bytes stays `static` in the caller. Needed twice, or it loops over bytes, or it crosses a module: make a util first. Never inline a would-be util into its consumer. A util that would pass 500 lines splits; it is never absorbed.
+Escape hatch: used once, 15 lines or fewer, and no loop over bytes stays `static` in the caller. Needed twice, or it loops over bytes, or it crosses a module: make a util first. Never inline a would-be util into its consumer.

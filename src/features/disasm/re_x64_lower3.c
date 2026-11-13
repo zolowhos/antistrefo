@@ -88,6 +88,17 @@ static bool lower_test_imm(re_ir_func_t *f, re_arena_t *a, const re_insn_t *in) 
     return x64_flags_pair(f, a, RE_SETF_TEST, val, imm);
 }
 
+// A8/A9: test al/eax/rax, imm. No ModRM; the accumulator is the left operand.
+static bool lower_test_acc_imm(re_ir_func_t *f, re_arena_t *a, const re_insn_t *in) {
+    unsigned op = RE_INSN_OPCODE(in);
+    uint16_t sz = op == 0xA8 ? 1u : x64_lower_osize(in);
+    re_varnode_t val = re_ir_vn(RE_SPACE_REG, sz, 0);
+    re_varnode_t imm;
+    if (!x64_lower_imm(f, a, in->imm, &imm))
+        return false;
+    return x64_flags_pair(f, a, RE_SETF_TEST, val, imm);
+}
+
 // The map zero forms lower3 owns, called from lower2's dispatcher: the carry
 // forms, and the test with an immediate.
 bool x64_lower3_map0(const re_insn_t *in, re_ir_func_t *f, re_arena_t *a) {
@@ -100,6 +111,8 @@ bool x64_lower3_map0(const re_insn_t *in, re_ir_func_t *f, re_arena_t *a) {
         return lower_carry(f, a, in, (in->reg & 7u) == 3u);
     if ((op == 0xF6 || op == 0xF7) && (in->reg & 7u) == 0u)
         return lower_test_imm(f, a, in);
+    if (op == 0xA8 || op == 0xA9)
+        return lower_test_acc_imm(f, a, in);
     return false;
 }
 

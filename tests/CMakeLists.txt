@@ -288,6 +288,76 @@ if(MSVC)
 endif()
 add_test(NAME dc_indirect COMMAND re_test_dc_indirect)
 
+# A noreturn arm joins its sibling as a one-armed if (Joern edges the call in).
+add_executable(re_test_dc_noret test_dc_noret.c)
+target_link_libraries(re_test_dc_noret PRIVATE re_core re_utils re_flags)
+if(MSVC)
+    set_property(TARGET re_test_dc_noret
+        PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    target_compile_definitions(re_test_dc_noret PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+add_test(NAME dc_noret COMMAND re_test_dc_noret)
+
+# Callers that ignore rax turn an own-rax body into void (no trailing return).
+add_executable(re_test_dc_voidret test_dc_voidret.c)
+target_link_libraries(re_test_dc_voidret PRIVATE re_core re_utils re_flags)
+if(MSVC)
+    set_property(TARGET re_test_dc_voidret
+        PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    target_compile_definitions(re_test_dc_voidret PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+add_test(NAME dc_voidret COMMAND re_test_dc_voidret)
+
+# A pure shared epilogue prints one return per predecessor arm.
+add_executable(re_test_dc_epilogue test_dc_epilogue.c)
+target_link_libraries(re_test_dc_epilogue PRIVATE re_core re_utils re_flags)
+if(MSVC)
+    set_property(TARGET re_test_dc_epilogue
+        PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    target_compile_definitions(re_test_dc_epilogue PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+add_test(NAME dc_epilogue COMMAND re_test_dc_epilogue)
+
+# Jump-threaded duplicate trailing calls hoist out of if/else.
+add_executable(re_test_dc_hoist test_dc_hoist.c)
+target_link_libraries(re_test_dc_hoist PRIVATE re_core re_utils re_flags)
+if(MSVC)
+    set_property(TARGET re_test_dc_hoist
+        PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    target_compile_definitions(re_test_dc_hoist PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+add_test(NAME dc_hoist COMMAND re_test_dc_hoist)
+
+# Inlined putc_unlocked diamond collapses when the cold call is named __overflow.
+add_executable(re_test_dc_stream test_dc_stream.c)
+target_link_libraries(re_test_dc_stream PRIVATE re_core re_utils re_flags)
+if(MSVC)
+    set_property(TARGET re_test_dc_stream
+        PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    target_compile_definitions(re_test_dc_stream PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+add_test(NAME dc_stream COMMAND re_test_dc_stream)
+
+# Real parameters only; pointer evidence from a load through an argument register.
+add_executable(re_test_dc_types test_dc_types.c)
+target_link_libraries(re_test_dc_types PRIVATE re_core re_utils re_flags)
+if(MSVC)
+    set_property(TARGET re_test_dc_types
+        PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    target_compile_definitions(re_test_dc_types PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+add_test(NAME dc_types COMMAND re_test_dc_types)
+
+# Bodies past the old fixed caps (64-block return queue, insn/stop/depth limits).
+add_executable(re_test_dc_caps test_dc_caps.c)
+target_link_libraries(re_test_dc_caps PRIVATE re_core re_utils re_flags)
+if(MSVC)
+    set_property(TARGET re_test_dc_caps
+        PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    target_compile_definitions(re_test_dc_caps PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+add_test(NAME dc_caps COMMAND re_test_dc_caps)
+
 # The flow suite is separate because a transform that silently changed control
 # flow, or folded a value the machine never held, still prints plausible C.
 # Only assertions on hand built IR with known answers can tell a recovery pass
@@ -478,7 +548,7 @@ set_tests_properties(eh cxx PROPERTIES
 set_tests_properties(rust PROPERTIES
     ENVIRONMENT "RE_FIXTURES=${CMAKE_CURRENT_SOURCE_DIR}/fixtures;RE_RUST_SIG=${CMAKE_SOURCE_DIR}/scripts/rust/1.99.1.sig")
 add_test(NAME engine_elf
-    COMMAND antistrefo decompile ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/elf_syms.bin --engine new)
+    COMMAND antistrefo decompile ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/elf_syms.bin)
 set_tests_properties(engine_elf PROPERTIES
     PASS_REGULAR_EXPRESSION "\"schema\":\"antistrefo/1\".*\"engine\":\"new\"")
 add_executable(re_test_large_mem test_large_mem.c)

@@ -148,9 +148,14 @@ static void terminate(dx_fn_t *x, uint32_t k) {
         b->succ[0] = s;
     } else if (dx_ends_block(x, in)) {
         b->term = DX_T_EXIT;
+        b->noret = dx_call_noreturn(x, in);
     } else {
         b->succ[0] = dx_block_at(x, b->end);
         b->term = b->succ[0] != DX_NONE ? DX_T_FALL : DX_T_EXIT;
+        // Call with no next instruction in this function: the return address is outside
+        // it, so the arm never rejoins a sibling through a real edge.
+        if (b->term == DX_T_EXIT && in->is_call)
+            b->noret = true;
     }
 }
 

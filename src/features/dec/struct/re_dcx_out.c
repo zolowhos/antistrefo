@@ -26,7 +26,7 @@ static void params(dx_fn_t *x, re_strbuf_t *o) {
     unsigned n = 0;
     re_strbuf_puts(o, "(");
     for (unsigned p = 0; p < x->nparams; p++, n++)
-        re_strbuf_appendf(o, "%s%s a%u", n ? ", " : "", dx_type(x->pw[p], false), p + 1);
+        re_strbuf_appendf(o, "%s%s a%u", n ? ", " : "", dx_ctype(x->pw[p], x->pp[p], false), p + 1);
     for (unsigned k = 0; k < x->nstk; k++, n++)
         re_strbuf_appendf(o, "%suint64_t a%u", n ? ", " : "", dx_max_reg_args(x) + k + 1);
     re_strbuf_puts(o, n ? ")\n" : "void)\n");
@@ -114,7 +114,7 @@ static void declarations(dx_fn_t *x, const dx_st_t *s, re_strbuf_t *o) {
         const dx_var_t *v = RE_VEC_PTR(&x->vars, dx_var_t, i);
         if (!u.seen[ids[i]])
             continue;
-        re_strbuf_appendf(o, "    %s %s;", dx_type(v->w, false), v->name);
+        re_strbuf_appendf(o, "    %s %s;", dx_ctype(v->w, v->ptr, false), v->name);
         if (v->reg >= 0)
             re_strbuf_appendf(o, " // %s", dx_reg_name(x, (unsigned)v->reg, 8));
         re_strbuf_puts(o, "\n");
@@ -128,6 +128,9 @@ static void declarations(dx_fn_t *x, const dx_st_t *s, re_strbuf_t *o) {
         if (sl->idx_w)
             re_strbuf_appendf(o, "    %s %s[%u];\n", dx_type(sl->idx_w, false),
                               dx_slot_name(x, sl->off), (unsigned)sl->alen);
+        else if (sl->ptr)
+            re_strbuf_appendf(o, "    %s %s;\n", dx_ctype(w, sl->ptr, false),
+                              dx_slot_name(x, sl->off));
         else if (w == 1 || w == 2 || w == 4 || w == 8 || w == 16)
             re_strbuf_appendf(o, "    %s %s;\n", dx_type(w, false), dx_slot_name(x, sl->off));
         else
@@ -136,6 +139,19 @@ static void declarations(dx_fn_t *x, const dx_st_t *s, re_strbuf_t *o) {
     }
     if (any)
         re_strbuf_puts(o, "\n");
+}
+
+// True for a tiny thunk whose first byte is not endbr: the producer string may
+// still carry -fcf-protection, and recompilation must not insert a landing pad
+// the original never had. Larger bodies without endbr are left alone so the
+// CFG parser and force_name keep seeing a plain definition.
+static bool nocf_thunk(const dx_fn_t *x) {
+    const re_insn_t *in;
+    if (!x->f || x->f->size > 16u || !RE_VEC_LEN(&x->insns))
+        return false;
+    in = RE_VEC_PTR(&x->insns, re_insn_t, 0);
+    return !(in->size >= 4 && in->raw[0] == 0xF3 && in->raw[1] == 0x0F && in->raw[2] == 0x1E &&
+             (in->raw[3] == 0xFA || in->raw[3] == 0xFB));
 }
 
 void dx_header(dx_fn_t *x, const dx_st_t *s, re_strbuf_t *o) {
@@ -148,6 +164,10 @@ void dx_header(dx_fn_t *x, const dx_st_t *s, re_strbuf_t *o) {
     if (x->n_unlowered)
         re_strbuf_appendf(o, ", %u instruction(s) not lifted", x->n_unlowered);
     re_strbuf_puts(o, "\n");
+    // Own line so force_name still matches the following type+name definition,
+    // and so gcc accepts the attribute on a function definition.
+    if (nocf_thunk(x))
+        re_strbuf_puts(o, "__attribute__((nocf_check))\n");
     re_strbuf_appendf(o, "%s %s", x->has_ret ? dx_type(x->ret_w ? x->ret_w : 8, false) : "void",
                       name);
     params(x, o);

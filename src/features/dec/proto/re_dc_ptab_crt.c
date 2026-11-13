@@ -62,6 +62,7 @@ static const re_dc_pent_t kRows[] = {
     {"atoi", 1, 'i'},
     {"atol", 1, 'i'},
     {"calloc", 2, 'p'},
+    {"clearenv", 0, 'i'},
     {"exit", 1, 'v'},
     {"fclose", 1, 'i'},
     {"fflush", 1, 'i'},

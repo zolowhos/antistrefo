@@ -418,6 +418,7 @@ static void emit_block(dx_em_t *e, uint32_t b) {
     dx_fn_t *x = e->x;
     dx_block_t *blk = &x->b[b];
     size_t k = 0;
+    bool rax_set = false;
     block_init(e, b);
     re_vec_init(&blk->stmts, sizeof(dx_stmt_t));
     for (uint32_t i = blk->i0; i < blk->i1; i++) {
@@ -428,9 +429,13 @@ static void emit_block(dx_em_t *e, uint32_t b) {
             continue;
         }
         for (uint16_t j = 0; j < x->nops[i] && k < blk->ir->n_ops; j++, k++) {
+            const re_ir_op_t *op = &blk->ir->ops[k];
             e->gi = dx_op_index(x, b, k);
-            dx_emit_op(e, &blk->ir->ops[k]);
-            dx_frame_step(x, &e->fr, &blk->ir->ops[k]);
+            dx_emit_op(e, op);
+            dx_frame_step(x, &e->fr, op);
+            if (op->op != RE_OP_RETURN && ((op->out.space == RE_SPACE_REG && op->out.offset == 0) ||
+                                           op->op == RE_OP_CALL || op->op == RE_OP_CALLIND))
+                rax_set = true;
         }
     }
     bool carry = false;
@@ -439,7 +444,53 @@ static void emit_block(dx_em_t *e, uint32_t b) {
     if (carry && e->fl.ok && (e->fl.l.fx || e->fl.r.fx))
         flush_where(e, 0, true, DX_NREG);
     blk->fl_out = carry ? e->fl : (dx_flag_t){0};
+    if (rax_set && e->has[0] && e->reg[0].s)
+        blk->rv_out = e->reg[0].s;
     blk->emitted = true;
+}
+
+// A RET block that only tears down the frame, with every predecessor already holding
+// rax in rv_out, is not a join: each predecessor prints its own return and stops.
+static bool writes_rax(const dx_fn_t *x, uint32_t b) {
+    const re_ir_block_t *blk = x->b[b].ir;
+    for (size_t k = 0; blk && k < blk->n_ops; k++) {
+        const re_ir_op_t *op = &blk->ops[k];
+        if (op->op == RE_OP_RETURN)
+            continue;
+        if (op->out.space == RE_SPACE_REG && op->out.offset == 0)
+            return true;
+        if (op->op == RE_OP_CALL || op->op == RE_OP_CALLIND)
+            return true;
+    }
+    return false;
+}
+
+void dx_split_epilogue(dx_fn_t *x) {
+    if (!x->has_ret)
+        return;
+    for (uint32_t r = 0; r < x->nreal; r++) {
+        dx_block_t *R = &x->b[r];
+        bool ok = R->term == DX_T_RET && R->n_pred >= 2 && !writes_rax(x, r);
+        for (uint32_t i = 0; ok && i < R->n_pred; i++) {
+            uint32_t p = R->pred[i];
+            ok = p < x->nreal && x->b[p].rv_out &&
+                 (x->b[p].term == DX_T_JUMP || x->b[p].term == DX_T_FALL);
+        }
+        if (!ok)
+            continue;
+        for (uint32_t i = 0; i < R->n_pred; i++) {
+            dx_block_t *P = &x->b[R->pred[i]];
+            dx_stmt_t st;
+            st.s = dx_text(x->a, 0, 8, "return %s;", P->rv_out).s;
+            st.va = P->end;
+            RE_VEC_PUSH(&P->stmts, x->a, st);
+            P->succ[0] = P->succ[1] = DX_NONE;
+            P->term = DX_T_RET;
+        }
+        R->stmts.len = 0;
+        R->dead = true;
+    }
+    dx_link(x);
 }
 
 void dx_emit_all(dx_fn_t *x) {
@@ -456,4 +507,5 @@ void dx_emit_all(dx_fn_t *x) {
         else
             x->b[b].emitted = true;
     }
+    dx_mark_calls_from_stmts(x);
 }

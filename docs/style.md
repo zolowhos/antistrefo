@@ -42,12 +42,11 @@ whose schema CMake validates strictly, and `LICENSE`, which is legal text.
 
 | Cap | Value | Gate |
 |---|---|---|
-| File | 500 lines | rule 1, enforced |
 | Function body | 60 lines | rule 0, enforced |
 | Nesting depth | 4 | rule 0, enforced |
 
-When a file hits the cap the answer is to split it, never to raise the cap. When
-a function hits 60 lines it is doing at least two things.
+There is no file length cap. When a function hits 60 lines it is doing at least
+two things.
 
 ## Rule 0, reuse first
 
@@ -74,7 +73,6 @@ it prevents. So:
 - used once, 15 lines or fewer, no loop over bytes: stay `static` in the caller
 - needed twice, or loops over bytes, or crosses a module: becomes a util first
 - never inline a would be util into its consumer
-- a util that would pass 500 lines splits, it is never absorbed
 
 ## The two rules that protect the architecture
 

@@ -6,7 +6,18 @@
 //           an irreducible region or a shared tail, becomes a goto to a label.
 #include "features/dec/struct/re_dcx_st.h"
 
+#include "utils/sys/re_log.h"
+
+#include <stdlib.h>
 #include <string.h>
+
+// One line per goto when RE_DCX_TRACE=1, for the histogram in dev_score.py.
+static void trace_goto(const char *reason) {
+    const char *e = getenv("RE_DCX_TRACE");
+    if (!e || e[0] != '1' || e[1] != '\0')
+        return;
+    RE_LOGI("dx_goto %s", reason);
+}
 
 void dx_line(dx_st_t *s, uint16_t ind, const char *t, uint64_t va) {
     dx_ln_t l = {t, va, ind, 0};
@@ -69,29 +80,48 @@ static bool is_case(const dx_cx_t *c, uint32_t t) {
     return false;
 }
 
-// A block that only returns, in a line or two, is printed again where it is reached
-// instead of being jumped to: a goto to "return v;" says less than the return itself.
+static const char *edge_goto_reason(dx_st_t *s, const dx_cx_t *c, uint32_t t, int sk) {
+    if (sk == 2)
+        return "STOP_OUTER";
+    if (t >= s->x->nreal)
+        return "OUT_OF_RANGE";
+    if (s->done[t])
+        return "ALREADY_PRINTED";
+    if (!dx_in_body(c, t))
+        return "NOT_IN_LOOP_BODY";
+    if (is_case(c, t))
+        return "IS_CASE";
+    if (!preds_done(s, t))
+        return "PREDS_PENDING";
+    return "OTHER";
+}
+
+// A short shared tail (return or noreturn) is printed again where it is reached
+// instead of a goto: SAILR duplicates small tails and leaves large ones labelled.
 static bool small_return(dx_st_t *s, uint32_t t, uint16_t ind) {
-    uint32_t chain[4], n = 0, total = 0, b = t;
-    // Follow plain jumps from t to a return, at most four blocks and four statements:
-    // printing that again where it is reached says more than a goto to it.
-    while (b < s->x->nreal && n < 4) {
+    uint32_t chain[8], n = 0, total = 0, b = t;
+    while (b < s->x->nreal && n < 8) {
         const dx_block_t *p = &s->x->b[b];
         for (uint32_t k = 0; k < n; k++)
             if (chain[k] == b)
                 return false;
         chain[n++] = b;
         total += (uint32_t)RE_VEC_LEN(&p->stmts);
-        if (total > 4 || p->n_sw)
+        if (total > 12 || p->n_sw)
             return false;
-        if (p->term == DX_T_RET)
+        if (p->term == DX_T_RET || (p->term == DX_T_EXIT && p->noret))
             break;
         if (p->term != DX_T_JUMP && p->term != DX_T_FALL)
             return false;
         b = p->succ[0];
     }
-    if (!n || s->x->b[chain[n - 1]].term != DX_T_RET || !total)
+    if (!n || !total)
         return false;
+    {
+        const dx_block_t *last = &s->x->b[chain[n - 1]];
+        if (last->term != DX_T_RET && !(last->term == DX_T_EXIT && last->noret))
+            return false;
+    }
     for (uint32_t k = 0; k < n; k++) {
         const dx_block_t *p = &s->x->b[chain[k]];
         for (size_t i = 0; i < RE_VEC_LEN(&p->stmts); i++) {
@@ -100,6 +130,52 @@ static bool small_return(dx_st_t *s, uint32_t t, uint16_t ind) {
         }
     }
     return true;
+}
+
+// True when a JUMP/FALL successor is safe to land on after duplicating a bridge block.
+static bool bridge_land(dx_st_t *s, const dx_cx_t *c, uint32_t n) {
+    const dx_block_t *p;
+    if (n == DX_NONE)
+        return false;
+    if (stop_kind(c, n) == 1 || (n < s->x->nreal && s->done[n]))
+        return true;
+    if (n >= s->x->nreal)
+        return false;
+    p = &s->x->b[n];
+    return p->term == DX_T_RET || (p->term == DX_T_EXIT && p->noret);
+}
+
+// A short bridge into a merge or a return: duplicate it when the other predecessor
+// has not been printed yet, so the arm does not emit a goto to the shared join.
+static bool small_bridge(dx_st_t *s, const dx_cx_t *c, uint32_t t, uint16_t ind) {
+    const dx_block_t *p;
+    uint32_t n;
+    if (t >= s->x->nreal || s->done[t])
+        return false;
+    p = &s->x->b[t];
+    if (p->n_sw || RE_VEC_LEN(&p->stmts) > 6)
+        return false;
+    if (p->term == DX_T_RET || (p->term == DX_T_EXIT && p->noret)) {
+        if (!RE_VEC_LEN(&p->stmts))
+            return false;
+        for (size_t i = 0; i < RE_VEC_LEN(&p->stmts); i++) {
+            const dx_stmt_t *st = RE_VEC_PTR(&p->stmts, dx_stmt_t, i);
+            dx_line(s, ind, st->s, st->va);
+        }
+        return true;
+    }
+    if (p->term != DX_T_JUMP && p->term != DX_T_FALL)
+        return false;
+    n = p->succ[0];
+    if (!bridge_land(s, c, n))
+        return false;
+    for (size_t i = 0; i < RE_VEC_LEN(&p->stmts); i++) {
+        const dx_stmt_t *st = RE_VEC_PTR(&p->stmts, dx_stmt_t, i);
+        dx_line(s, ind, st->s, st->va);
+    }
+    if (stop_kind(c, n) == 1 || (n < s->x->nreal && s->done[n]))
+        return true;
+    return small_return(s, n, ind);
 }
 
 // Control reaching t: the end of this region, break, continue, goto, or carry on into t.
@@ -122,9 +198,11 @@ uint32_t dx_edge(dx_st_t *s, const dx_cx_t *c, uint16_t ind, uint32_t t) {
         return DX_NONE;
     }
     if (sk == 2 || t >= s->x->nreal || s->done[t] || !dx_in_body(c, t) || is_case(c, t) ||
-        !preds_done(s, t) || s->depth > DX_DEPTH) {
-        if (!small_return(s, t, ind))
+        !preds_done(s, t)) {
+        if (!small_return(s, t, ind) && !small_bridge(s, c, t, ind)) {
+            trace_goto(edge_goto_reason(s, c, t, sk));
             dx_goto(s, ind, t);
+        }
         return DX_NONE;
     }
     return t;
@@ -161,11 +239,26 @@ static bool added_text(const dx_st_t *s, size_t at) {
     return false;
 }
 
-static dx_cx_t push_stop(const dx_cx_t *c, uint32_t m) {
+static dx_cx_t push_stop(dx_st_t *s, const dx_cx_t *c, uint32_t m) {
     dx_cx_t n = *c;
+    uint32_t cap, *p;
     n.next_case = DX_NONE; // falling into the next case is only silent at a case's top level
-    if (m != DX_NONE && n.nstops < DX_STOPS)
-        n.stops[n.nstops++] = m;
+    if (m == DX_NONE)
+        return n;
+    // Fresh array every push so a nested context never mutates its parent's stops.
+    cap = n.nstops + 1u;
+    if (cap < 8u)
+        cap = 8u;
+    if (n.stop_cap > cap)
+        cap = n.stop_cap;
+    p = (uint32_t *)re_arena_alloc(s->x->a, cap * sizeof(uint32_t));
+    if (!p)
+        return n;
+    if (n.stops && n.nstops)
+        memcpy(p, n.stops, n.nstops * sizeof(uint32_t));
+    n.stops = p;
+    n.stop_cap = cap;
+    n.stops[n.nstops++] = m;
     return n;
 }
 
@@ -207,7 +300,7 @@ static uint32_t switch_cases(dx_st_t *s, uint32_t b, uint32_t dflt, const char *
                 .s,
             p->end);
     dx_line(s, ind, "{", 0);
-    dx_cx_t in = push_stop(c, DX_NONE);
+    dx_cx_t in = push_stop(s, c, DX_NONE);
     in.sw_follow = m;
     in.sw_inner = c->head != DX_NONE;
     in.cases = p->sw;
@@ -234,13 +327,62 @@ static uint32_t switch_cases(dx_st_t *s, uint32_t b, uint32_t dflt, const char *
     return m;
 }
 
-// A conditional whose one side leaves the region: a break, a continue or a goto. It
-// prints as a one line if, and the walk carries on with the other side.
+// Every path from from ends in a noreturn call: no return, no tail call, and the other
+// arm of the branch is never reached. Joern's source CFG still edges those calls into
+// the join, so the arm must print as a one-armed if that falls into the sibling.
+static bool noret_only(dx_st_t *s, const dx_cx_t *c, uint32_t from, uint32_t avoid,
+                       uint32_t other) {
+    dx_fn_t *x = s->x;
+    uint8_t *seen;
+    uint32_t *st, sp = 0, any = 0;
+    if (from == DX_NONE || from >= x->nreal || from == other)
+        return false;
+    seen = (uint8_t *)re_arena_calloc(x->a, x->nb + 1, 1);
+    st = (uint32_t *)re_arena_alloc(x->a, (x->nb + 1) * sizeof(uint32_t));
+    if (!seen || !st)
+        return false;
+    st[sp++] = from;
+    seen[from] = 1;
+    while (sp) {
+        uint32_t v = st[--sp];
+        const dx_block_t *p = &x->b[v];
+        uint32_t n = dx_nsucc(x, v);
+        if (v == other || v == c->follow || v == c->head || v == c->sw_follow)
+            return false;
+        if (p->term == DX_T_RET)
+            return false;
+        if (p->term == DX_T_EXIT && !p->noret)
+            return false;
+        if (n == 0) {
+            if (!p->noret)
+                return false;
+            any = 1;
+            continue;
+        }
+        for (uint32_t i = 0; i < n; i++) {
+            uint32_t w = dx_succ(x, v, i);
+            if (w == DX_NONE || w == avoid)
+                continue;
+            if (w >= x->nreal)
+                return false;
+            if (!dx_in_body(c, w) || seen[w])
+                continue;
+            seen[w] = 1;
+            st[sp++] = w;
+        }
+    }
+    return any != 0;
+}
+
+// A conditional whose one side leaves the region: a break, a continue, a goto, or a
+// noreturn-only arm. It prints as a one line if, and the walk carries on with the other.
 static bool exit_if(dx_st_t *s, uint32_t b, const dx_cx_t *c, uint16_t ind, uint32_t *next) {
     dx_fn_t *x = s->x;
     const dx_block_t *p = &x->b[b];
     for (int side = 0; side < 2; side++) {
         uint32_t t = p->succ[side], o = p->succ[side ^ 1];
+        // Noreturn arms are not exits here: merge_of joins them to the sibling so the
+        // call still prints inside a one-armed if. dx_edge alone would leave the body empty.
         bool leaves = t >= x->nreal || t == c->follow || t == c->head || t == c->sw_follow ||
                       s->done[t] || !dx_in_body(c, t) || stop_kind(c, t) == 2;
         if (!leaves || o == t || stop_kind(c, t) == 1)
@@ -259,26 +401,34 @@ static bool exit_if(dx_st_t *s, uint32_t b, const dx_cx_t *c, uint16_t ind, uint
 // Whether to is reachable from from without passing through avoid or leaving the region.
 static bool reaches(dx_st_t *s, const dx_cx_t *c, uint32_t from, uint32_t to, uint32_t avoid) {
     dx_fn_t *x = s->x;
-    if (x->nb > 4000 || from >= x->nreal)
+    uint32_t sp = 0, gen;
+    if (from >= x->nreal)
         return false;
-    uint8_t *seen = (uint8_t *)re_arena_calloc(x->a, x->nb + 1, 1);
-    uint32_t *st = (uint32_t *)re_arena_alloc(x->a, (x->nb + 1) * sizeof(uint32_t));
-    uint32_t sp = 0;
-    if (!seen || !st)
+    if (!s->reach_seen || !s->reach_st) {
+        s->reach_seen = (uint32_t *)re_arena_calloc(x->a, x->nb + 1, sizeof(uint32_t));
+        s->reach_st = (uint32_t *)re_arena_alloc(x->a, (x->nb + 1) * sizeof(uint32_t));
+        s->reach_gen = 0;
+    }
+    if (!s->reach_seen || !s->reach_st)
         return false;
-    st[sp++] = from;
-    seen[from] = 1;
+    gen = ++s->reach_gen;
+    if (gen == 0) {
+        memset(s->reach_seen, 0, (x->nb + 1) * sizeof(uint32_t));
+        gen = s->reach_gen = 1;
+    }
+    s->reach_st[sp++] = from;
+    s->reach_seen[from] = gen;
     while (sp) {
-        uint32_t v = st[--sp];
+        uint32_t v = s->reach_st[--sp];
         if (v == to)
             return true;
         for (uint32_t i = 0; i < dx_nsucc(x, v); i++) {
             uint32_t w = dx_succ(x, v, i);
-            if (w == DX_NONE || w >= x->nreal || seen[w] || w == avoid || !dx_in_body(c, w) ||
-                w == c->head)
+            if (w == DX_NONE || w >= x->nreal || s->reach_seen[w] == gen || w == avoid ||
+                !dx_in_body(c, w) || w == c->head)
                 continue;
-            seen[w] = 1;
-            st[sp++] = w;
+            s->reach_seen[w] = gen;
+            s->reach_st[sp++] = w;
         }
     }
     return false;
@@ -294,6 +444,11 @@ static uint32_t merge_of(dx_st_t *s, const dx_cx_t *c, uint32_t b) {
     // that block is the merge, and the other arm is a one armed if before it.
     if (stop_kind(c, T) == 1 || stop_kind(c, F) == 1)
         return stop_kind(c, T) == 1 ? T : F;
+    // A noreturn-only arm joins its sibling: Joern edges the call into the fallthrough.
+    if (noret_only(s, c, T, b, F) && F < s->x->nreal && !s->done[F])
+        return F;
+    if (noret_only(s, c, F, b, T) && T < s->x->nreal && !s->done[T])
+        return T;
     if (F < s->x->nreal && !s->done[F] && reaches(s, c, T, F, b))
         return F;
     if (T < s->x->nreal && !s->done[T] && reaches(s, c, F, T, b))
@@ -318,14 +473,16 @@ static uint32_t emit_if(dx_st_t *s, uint32_t b, const dx_cx_t *c, uint16_t ind) 
     m = merge_of(s, c, b);
     if (m != DX_NONE && !dx_in_body(c, m))
         m = DX_NONE;
-    dx_cx_t in = push_stop(c, m);
+    dx_cx_t in = push_stop(s, c, m);
     if (T == m || F == m) {
         uint32_t one = T == m ? F : T;
+        size_t at1 = RE_VEC_LEN(&s->lines);
         dx_line(s, ind, dx_text(x->a, 0, 8, "if (%s)", dx_cond_text(x, &p->cond, T == m)).s,
                 p->end);
         dx_line(s, ind, "{", 0);
         arm(s, one, &in, (uint16_t)(ind + 1));
         dx_line(s, ind, "}", 0);
+        dx_restore_zero_else(s, at1, ind);
         return m;
     }
     size_t at = RE_VEC_LEN(&s->lines);
@@ -339,6 +496,7 @@ static uint32_t emit_if(dx_st_t *s, uint32_t b, const dx_cx_t *c, uint16_t ind) 
         dx_line(s, ind, "{", 0);
         arm(s, T, &in, (uint16_t)(ind + 1));
         dx_line(s, ind, "}", 0);
+        dx_restore_zero_else(s, at, ind);
         return m;
     }
     dx_line(s, ind, "}", 0);
@@ -350,6 +508,7 @@ static uint32_t emit_if(dx_st_t *s, uint32_t b, const dx_cx_t *c, uint16_t ind) 
         s->lines.len = before; // an empty else says nothing
     else
         dx_line(s, ind, "}", 0);
+    dx_hoist_if_lines(s, at, ind);
     return m;
 }
 
@@ -360,6 +519,7 @@ void dx_seq(dx_st_t *s, uint32_t b, const dx_cx_t *c, uint16_t ind) {
     while (b != DX_NONE) {
         dx_fn_t *x = s->x;
         if (s->done[b] || b >= x->nreal) {
+            trace_goto(b >= x->nreal ? "OUT_OF_RANGE" : "ALREADY_PRINTED");
             dx_goto(s, ind, b);
             break;
         }

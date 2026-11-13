@@ -6,6 +6,7 @@
 #include "features/dec/core/re_dcx.h"
 
 #include "features/pe/re_pe.h"
+#include "utils/text/re_str.h"
 
 #include <string.h>
 
@@ -130,6 +131,10 @@ static dx_val_t bin_text(dx_em_t *e, const bin_t *t, dx_val_t l, dx_val_t r, uin
     // x + -5 reads better, and means the same at this width, as x - 5.
     if (t->op == RE_OP_INTADD && r.cst && dx_sext(r.c, w) < 0 && dx_sext(r.c, w) > -0x100000000ll)
         sym = "-", r.c = -dx_sext(r.c, w);
+    // x - -5 is x + 5; keep a single sign so recompilers see an add immediate.
+    else if (t->op == RE_OP_INTSUB && r.cst && dx_sext(r.c, w) < 0 &&
+             dx_sext(r.c, w) > -0x100000000ll)
+        sym = "+", r.c = -dx_sext(r.c, w);
     // A mask prints as the bits it keeps: x & 0xFFFFFFF0, not x & -0x10.
     if ((t->op == RE_OP_INTAND || t->op == RE_OP_INTOR || t->op == RE_OP_INTXOR) && r.cst &&
         dx_sext(r.c, w) < 0) {
@@ -214,6 +219,30 @@ static const char *neg_operand(dx_em_t *e, const dx_val_t *v) {
     return s[0] == '-' ? dx_text(e->x->a, DX_P_PRIMARY, v->w, "(%s)", s).s : s;
 }
 
+static void mark_float_out(dx_em_t *e, const re_ir_op_t *op, uint8_t kop) {
+    const char *nm;
+    if (kop != RE_OP_FADD && kop != RE_OP_FSUB && kop != RE_OP_FMUL && kop != RE_OP_FDIV)
+        return;
+    if (op->out.space != RE_SPACE_REG || op->out.offset >= DX_NREG)
+        return;
+    nm = e->x->rv_name[op->out.offset];
+    for (size_t i = 0; nm && i < RE_VEC_LEN(&e->x->vars); i++) {
+        dx_var_t *vr = RE_VEC_PTR(&e->x->vars, dx_var_t, i);
+        if (vr->name && re_str_eq_cstr(re_str(vr->name), nm))
+            vr->ptr = 4;
+    }
+}
+
+// Keep the entry-arg tag across pointer+offset so *(a1 + i) marks a1.
+static void keep_ent(uint8_t kop, const dx_val_t *l, const dx_val_t *r, dx_val_t *v) {
+    if (kop != RE_OP_INTADD && kop != RE_OP_INTSUB)
+        return;
+    if (l->ent && !r->ent)
+        v->ent = l->ent;
+    else if (r->ent && !l->ent)
+        v->ent = r->ent;
+}
+
 static void op_bin(dx_em_t *e, const re_ir_op_t *op, const bin_t *t) {
     uint8_t w = (uint8_t)op->out.size;
     dx_val_t l = dx_get_any(e, op->in[0], w, t->sgn);
@@ -221,23 +250,20 @@ static void op_bin(dx_em_t *e, const re_ir_op_t *op, const bin_t *t) {
         e, op->in[1],
         t->op == RE_OP_INTSHL || t->op == RE_OP_INTSHR || t->op == RE_OP_INTSAR ? 1 : w, t->sgn);
     int64_t c;
+    dx_val_t v;
     if (commutes(t->op) && l.cst && !r.cst) {
         dx_val_t sw = l;
         l = r, r = sw; // the constant reads better on the right
     }
-    // A scaled index is what a jump table load is indexed by: the switch's value.
     if (t->op == RE_OP_INTMUL && r.cst && (r.c == 4 || r.c == 8) && !l.cst)
-        e->sw_idx = dx_str(e->x, &l);
-    if (t->op == RE_OP_INTADD || t->op == RE_OP_INTSUB) {
-        e->last_out = op->out;
-        e->last_l = l;
-        e->last_r = r;
-    }
+        e->sw_idx = dx_str(e->x, &l); // jump-table scaled index
+    if (t->op == RE_OP_INTADD || t->op == RE_OP_INTSUB)
+        e->last_out = op->out, e->last_l = l, e->last_r = r;
     if (op->in[2].space == RE_SPACE_FLAG) { // adc, sbb: the carry is a third operand
         dx_val_t cf = dx_carry(e);
         bool self = op->in[0].space == op->in[1].space && op->in[0].offset == op->in[1].offset;
         if (self && t->op == RE_OP_INTSUB) { // sbb r, r: 0 or -1 from the carry
-            dx_val_t v = dx_text(e->x->a, DX_P_UNARY, w, "-%s", neg_operand(e, &cf));
+            v = dx_text(e->x->a, DX_P_UNARY, w, "-%s", neg_operand(e, &cf));
             v.nw = 4;
             dx_def_any(e, op->out, dx_mix(e, v, &cf, NULL));
             return;
@@ -259,18 +285,20 @@ static void op_bin(dx_em_t *e, const re_ir_op_t *op, const bin_t *t) {
     }
     if (op->out.space == RE_SPACE_REG && op->out.offset == DX_RSP && t->op == RE_OP_INTSUB &&
         l.stk && !r.cst) {
-        dx_val_t v = dx_text(e->x->a, DX_P_PRIMARY, 8, "alloca(%s)", dx_str(e->x, &r));
+        v = dx_text(e->x->a, DX_P_PRIMARY, 8, "alloca(%s)", dx_str(e->x, &r));
         dx_def_any(e, op->out, dx_mix(e, v, &r, NULL));
         return;
     }
     if (t->op == RE_OP_INTSAR)
         l = dx_width(e->x, l, w, true);
-    dx_val_t v = bin_text(e, t, l, r, w);
+    v = bin_text(e, t, l, r, w);
     v.sg = t->sgn;
+    keep_ent(t->op, &l, &r, &v);
     if (op->in[2].space != RE_SPACE_FLAG)
         dx_idiom_bin(e, t->op, &l, &r, w, &v);
     index_form(e, t->op, &l, &r, &v);
     dx_def_any(e, op->out, v);
+    mark_float_out(e, op, t->op);
 }
 
 static void op_unary(dx_em_t *e, const re_ir_op_t *op, const char *pre) {

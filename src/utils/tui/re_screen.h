@@ -32,10 +32,17 @@ extern "C" {
 // column with cols 0 and the row renderer skips it. That is what stops a CJK or box
 // drawing glyph from shifting everything after it left by one column.
 typedef struct {
-    char g[5];     // the glyph, NUL terminated. An empty string is a blank cell.
-    uint8_t cols;  // 0 continuation, 1 or 2 display columns
-    uint8_t style; // re_style_t
-    uint8_t zone;  // RE_SCREEN_ZONE_NONE, or the id of the owning control
+    char g[5];      // the glyph, NUL terminated. An empty string is a blank cell.
+    uint8_t cols;   // 0 continuation, 1 or 2 display columns
+    uint8_t style;  // re_style_t
+    uint8_t zone;   // RE_SCREEN_ZONE_NONE, or the id of the owning control
+    uint8_t fr;     // truecolor fg R when style is RE_ST_RGB
+    uint8_t fg;     // truecolor fg G when style is RE_ST_RGB
+    uint8_t fb;     // truecolor fg B when style is RE_ST_RGB
+    uint8_t br;     // truecolor bg R when rgb_bg is set
+    uint8_t b_g;    // truecolor bg G when rgb_bg is set
+    uint8_t bb;     // truecolor bg B when rgb_bg is set
+    uint8_t rgb_bg; // nonzero: emit br/b_g/bb as background
 } re_cell_t;
 
 typedef struct {
@@ -75,6 +82,14 @@ uint8_t re_screen_zone(re_screen_t *s);
 // layout bug and should not also be a crash.
 void re_screen_put(re_screen_t *s, uint16_t y, uint16_t x, const char *glyph, uint8_t style,
                    uint8_t zone);
+
+// Like re_screen_put, but the glyph uses a truecolor foreground (RE_ST_RGB).
+void re_screen_put_rgb(re_screen_t *s, uint16_t y, uint16_t x, const char *glyph, uint8_t r,
+                       uint8_t g, uint8_t b, uint8_t zone);
+
+// Truecolor foreground and background (loading-bar wash behind text).
+void re_screen_put_rgb_bg(re_screen_t *s, uint16_t y, uint16_t x, const char *glyph, uint8_t fr,
+                          uint8_t fg, uint8_t fb, uint8_t br, uint8_t bg, uint8_t bb, uint8_t zone);
 
 // A whole string rather than one glyph, which is what every caller holding text
 // actually wants. Returns the column just past what was written, so a caller can

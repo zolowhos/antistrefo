@@ -255,7 +255,7 @@ int re_cmd_decompile(re_ctx_t *ctx, const char *path, int argc, char **argv) {
     uint64_t at = 0;
     bool ok;
     if (ctx->engine == 1)
-        return re_cmd_decompile_new(ctx, path);
+        return re_cmd_decompile_new(ctx, path, argc, argv);
     if (decomp_from_db(ctx, path, argc, argv))
         return re_err_ok(ctx->err) ? 0 : re_err_exit_code(ctx->err->code);
     if (!re_prepare(ctx, path, &f, &pe, &code))
@@ -267,7 +267,7 @@ int re_cmd_decompile(re_ctx_t *ctx, const char *path, int argc, char **argv) {
         return re_err_exit_code(ctx->err->code);
     }
     build_xrefs_and_names(ctx, &pe, &code, &scan, &xs, &nm);
-    re_stack_analyze(&code, fn, ctx->arena, &st);
+    re_stack_analyze_abi(&code, fn, ctx->arena, RE_CC_MS64, &st);
     re_stack_apply_image(&st, &pe);
     re_vec_init(&tables, sizeof(re_jtable_t));
     re_jtable_scan(&code, &scan, ctx->arena, &tables);

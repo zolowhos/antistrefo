@@ -25,10 +25,11 @@ extern "C" {
 #include "utils/text/re_strbuf.h"
 
 #define DX_NONE 0xFFFFFFFFu
-#define DX_NREG 16u        // the general purpose registers, rax through r15
-#define DX_RSP 4u          // the stack pointer's register number
-#define DX_RBP 5u          // the frame pointer's, when the prologue makes it one
-#define DX_MAX_INSNS 20000 // a body larger than this is not decompiled, it is refused
+#define DX_NREG 16u // the general purpose registers, rax through r15
+#define DX_RSP 4u   // the stack pointer's register number
+#define DX_RBP 5u   // the frame pointer's, when the prologue makes it one
+// Instruction count is unbounded: the walk grows re_vec. A hostile file is cut by
+// the code-span end and by arena failure, never by a fixed instruction cap.
 #define DX_MAX_ARGS 16u
 #define DX_SP_UNKNOWN INT32_MIN
 
@@ -181,7 +182,9 @@ typedef struct {
     int64_t swbase;   // the case number of table entry zero
     dx_flag_t fl_out; // the flags at the end, for a successor that reads them
     bool emitted;
-    bool dead; // folded into its predecessor's condition
+    bool dead;          // folded into its predecessor's condition
+    bool noret;         // ends because a call never returns (not ud2/int3 alone, not a tail)
+    const char *rv_out; // printed rax at block end when this block wrote it; else NULL
 } dx_block_t;
 
 // A stack slot the body touches, keyed by its offset from entry rsp.
@@ -194,6 +197,8 @@ typedef struct {
     bool used;     // printed at least once, so it needs a declaration
     uint8_t save;  // register number + 1 when the prologue saves that register here
     uint8_t home;  // parameter position + 1 when it is that parameter's home slot
+    uint8_t from_arg; // parameter position + 1 when a store wrote that arg here
+    uint8_t ptr;   // 0 integer, 1 void*, 2 char* (same codes as dx_var_t.ptr)
     bool wr_other; // written with something other than the saved or homed value
     uint8_t idx_w; // element width of an indexed access based here, 0 when none
     bool elem;     // an element of the array that starts at abase
@@ -205,6 +210,7 @@ typedef struct {
 typedef struct {
     const char *name;
     uint8_t w;
+    uint8_t ptr; // 0 integer, 1 void*/uint8_t*, 2 char*, 4 float/double by w
     int16_t reg; // the register it stands for, -1 for a temporary
 } dx_var_t;
 
@@ -243,6 +249,7 @@ typedef struct dx_fn {
     uint8_t cc;              // re_stack's calling convention
     uint8_t nparams;         // register parameters, by ABI position
     uint8_t pw[DX_MAX_ARGS]; // their widths
+    uint8_t pp[DX_MAX_ARGS]; // pointer/float evidence: 0 int, 1 void*, 2 char*, 4 float
     uint8_t nstk;            // stack parameters past the register ones
     bool fp;                 // rbp is a frame pointer, at entry rsp + fp_off
     int32_t fp_off;
@@ -285,11 +292,13 @@ int dx_tail_nargs(const dx_fn_t *x, const re_ir_op_t *op);
 // ---- walk: re_dcx_walk.c ----
 uint8_t *dx_walk(dx_fn_t *x, uint64_t *lo);
 bool dx_ends_block(const dx_fn_t *x, const re_insn_t *in);
+bool dx_call_noreturn(const dx_fn_t *x, const re_insn_t *in);
 const re_jtable_t *dx_table_at(const dx_fn_t *x, uint64_t va);
 
 // ---- graph: re_dcx_graph.c and re_dcx_dom.c ----
 bool dx_build(dx_fn_t *x);
 void dx_refresh(dx_fn_t *x);
+void dx_drop_canary(dx_fn_t *x);
 void dx_link(dx_fn_t *x);
 void dx_merge_conds(dx_fn_t *x);
 void dx_dominators(dx_fn_t *x);
@@ -328,6 +337,8 @@ const char *dx_at_width(dx_fn_t *x, const dx_val_t *v, uint8_t w, bool sgn);
 dx_val_t dx_cst(int64_t c, uint8_t w);
 int64_t dx_sext(int64_t c, uint8_t w);
 const char *dx_type(uint8_t w, bool sgn);
+const char *dx_ctype(uint8_t w, uint8_t ptr, bool sgn);
+void dx_mark_ptr(dx_fn_t *x, const dx_val_t *a, uint8_t w);
 const char *dx_const_text(dx_fn_t *x, int64_t c, uint8_t w);
 const char *dx_slot_name(dx_fn_t *x, int32_t off);
 const char *dx_global_name(dx_fn_t *x, uint64_t va, uint8_t w, bool deref);
@@ -372,6 +383,8 @@ void dx_idiom_select(dx_em_t *e, const dx_cond_t *c, const dx_val_t *no, const d
 
 void dx_usecount(dx_fn_t *x);
 void dx_emit_all(dx_fn_t *x);
+void dx_split_epilogue(dx_fn_t *x);
+void dx_fold_stream(dx_fn_t *x);
 void dx_stmt(dx_em_t *e, const char *fmt, ...);
 dx_val_t dx_get(dx_em_t *e, re_varnode_t v);
 dx_val_t dx_read(dx_em_t *e, re_varnode_t v, uint8_t w, bool sgn);
@@ -390,6 +403,8 @@ void dx_op_store(dx_em_t *e, const re_ir_op_t *op);
 void dx_emit_call(dx_em_t *e, const re_ir_op_t *op);
 void dx_emit_return(dx_em_t *e, const re_ir_op_t *op);
 void dx_emit_tail(dx_em_t *e, const re_ir_op_t *op);
+// After emit: mark aN pointer types from printed str/mem call argument lists.
+void dx_mark_calls_from_stmts(dx_fn_t *x);
 void dx_flag_set(dx_em_t *e, const re_ir_op_t *op);
 dx_cond_t dx_flag_cond(dx_em_t *e, unsigned cc);
 dx_val_t dx_flag_value(dx_em_t *e, unsigned cc);

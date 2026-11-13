@@ -67,6 +67,12 @@ typedef struct gui {
     bool deep_running;
     bool deep_done;      // the worker finished; swap its database in at a frame boundary
     uint8_t deep_logged; // last phase printed, 0xFF until the worker publishes one
+    bool loading;        // ASCII binary feed while entry ensure / early deep run
+    uint64_t load_bit;
+    uint32_t load_frames;
+    re_thread_t analyze_thread; // entry ensure off the UI thread so the splash can paint
+    bool analyze_running;
+    re_atomic_t analyze_done;
     char path[512];
     const char **body;
     const uint8_t *body_marks;
@@ -78,3 +84,12 @@ typedef struct gui {
 void re_gui_arm_deep(gui_t *g);
 void re_gui_stop_deep(gui_t *g);
 void re_gui_pump_deep(gui_t *g, re_arena_t *a, re_gui_funcs_t *list);
+
+// Loading overlay: real file bits as ASCII 0/1 inside [ ... ] until ~25% done.
+void re_gui_load_begin(gui_t *g);
+void re_gui_load_stop(gui_t *g);
+void re_gui_load_paint(re_screen_t *s, const gui_t *g);
+void re_gui_load_advance(gui_t *g);
+void re_gui_load_flush(gui_t *g, re_screen_t *frame);
+void re_gui_analyze_start(gui_t *g);
+bool re_gui_analyze_pump(gui_t *g, re_arena_t *a, re_gui_funcs_t *list);

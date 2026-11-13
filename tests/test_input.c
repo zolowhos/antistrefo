@@ -400,14 +400,15 @@ static void test_pseudo_marks_control_flow(void) {
         RE_CHECK_EQ_U(re_pseudo_mark(kCases[i].line), kCases[i].mark);
 }
 
-// Splitting yields every line, in order, and stops at the bound rather than writing
-// past it. A body longer than a pane is cut, and the count is what says so.
+// Splitting yields every line in order. A smaller cap is only for tests; the GUI
+// sizes the table with re_pseudo_line_count so a long body is kept whole.
 static void test_pseudo_split_bounds(void) {
     char buf[32];
-    const char *lines[4];
-    uint8_t marks[4];
+    const char *lines[8];
+    uint8_t marks[8];
     memset(buf, 0, sizeof(buf));
     memcpy(buf, "a\nb\nc\n", 6);
+    RE_CHECK_EQ_U(re_pseudo_line_count(buf), 3);
     size_t n = re_pseudo_split(buf, lines, marks, 4);
     RE_CHECK_EQ_U(n, 3);
     RE_CHECK(strcmp(lines[0], "a") == 0);
@@ -416,12 +417,20 @@ static void test_pseudo_split_bounds(void) {
 
     memset(buf, 0, sizeof(buf));
     memcpy(buf, "a\nb\nc\nd\ne\n", 10);
+    RE_CHECK_EQ_U(re_pseudo_line_count(buf), 5);
     n = re_pseudo_split(buf, lines, marks, 4);
-    RE_CHECK_EQ_U(n, 4); // cut at the bound, not overrun
+    RE_CHECK_EQ_U(n, 4); // a tight cap still stops without overrun
     RE_CHECK(strcmp(lines[3], "d") == 0);
+    memset(buf, 0, sizeof(buf));
+    memcpy(buf, "a\nb\nc\nd\ne\n", 10);
+    n = re_pseudo_split(buf, lines, marks, re_pseudo_line_count(buf));
+    RE_CHECK_EQ_U(n, 5);
+    RE_CHECK(strcmp(lines[4], "e") == 0);
 
     RE_CHECK_EQ_U(re_pseudo_split("", lines, marks, 4), 0);
     RE_CHECK_EQ_U(re_pseudo_split(NULL, lines, marks, 4), 0);
+    RE_CHECK_EQ_U(re_pseudo_line_count(""), 0);
+    RE_CHECK_EQ_U(re_pseudo_line_count(NULL), 0);
     // A body with no trailing newline still yields its last line.
     memset(buf, 0, sizeof(buf));
     memcpy(buf, "x", 2);

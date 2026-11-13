@@ -44,6 +44,7 @@ typedef enum {
     RE_ST_STR,    // a string literal in pseudocode
     RE_ST_NUM,    // a number in pseudocode
     RE_ST_CALL,   // a call target in pseudocode
+    RE_ST_RGB,    // truecolor foreground from the cell's fr/fg/fb
 } re_style_t;
 
 typedef struct {

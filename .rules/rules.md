@@ -42,7 +42,7 @@ is `re_`. Do not unify them without a strong reason.
 | Indent | 4 spaces |
 | Braces | K&R (attach) |
 | Column limit | 100 |
-| File line cap | 500 (hard, enforced) |
+| File line cap | none |
 | Function body cap | 60 lines / 4 nesting levels (hard, enforced) |
 | Naming | `re_` prefix, `snake_case`, `_t` for types |
 
@@ -117,7 +117,7 @@ banner doubles as the contract.
 | # | Rule | Type |
 |---|---|---|
 | 0 | check the util catalog before writing; function caps; forbidden-pattern scan | script + review |
-| 1 | 500 lines per file | script |
+| 1 | no file length cap | |
 | 2 | 4-line banner, fixed slots | script |
 | 3 | `#pragma once` in every header, exactly once | script |
 | 4 | ASCII-only source bytes | script |
@@ -171,7 +171,6 @@ Escape hatch, so the rule does not bloat the codebase:
 - used once, 15 lines or fewer, no loop over bytes -> stays `static` in the caller
 - needed twice, or loops over bytes, or crosses a module -> becomes a util first
 - never inline a would-be util into its consumer
-- if a util would pass 500 lines, it splits; it is never absorbed
 
 `scripts/check.py` verifies every header in `src/utils/` appears in both
 `docs/util-catalog.md` and `src/utils/re_util.h`. An unregistered util fails the

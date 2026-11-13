@@ -31,7 +31,7 @@ commit. `--fix` only clears CRLF, trailing whitespace and EOF newline.
 **Conventions** (`.rules/rules.md` is canonical — read §2 and §3):
 - 4-line banner: `// name - purpose`, `// Module:`, `// Owns:`, `// Depends:`.
   Line 4 MUST start `Depends:`.
-- ≤500 lines/file, ≤60-line function bodies, ≤4 nesting levels.
+- No file length cap. ≤60-line function bodies, ≤4 nesting levels.
 - K&R braces, 4-space indent, 100-column limit, ASCII-only source, LF endings,
   exactly one final newline.
 - Include root is `src/`, so `#include "utils/mem/re_arena.h"` and

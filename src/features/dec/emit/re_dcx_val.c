@@ -5,6 +5,7 @@
 #include "features/dec/core/re_dcx.h"
 
 #include "features/pe/re_pe.h"
+#include "utils/text/re_str.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -61,6 +62,117 @@ const char *dx_type(uint8_t w, bool sgn) {
         default:
             return sgn ? "int64_t" : "uint64_t";
     }
+}
+
+const char *dx_ctype(uint8_t w, uint8_t ptr, bool sgn) {
+    if (ptr == 4)
+        return w >= 8 ? "double" : "float";
+    if (ptr == 2)
+        return "char *";
+    if (ptr == 1)
+        return w == 1 ? "uint8_t *" : "void *";
+    return dx_type(w, sgn);
+}
+
+// Prefer char* (2) on a byte access; never demote an existing char* to void*.
+static void set_ptr_code(uint8_t *dst, uint8_t w) {
+    uint8_t want = w == 1 ? 2 : 1;
+    if (!dst || *dst == 2)
+        return;
+    *dst = want;
+}
+
+static void sync_arg_slots(dx_fn_t *x, int pos, uint8_t w) {
+    for (size_t i = 0; i < RE_VEC_LEN(&x->slots); i++) {
+        dx_slot_t *sl = RE_VEC_PTR(&x->slots, dx_slot_t, i);
+        if (sl->home == (uint8_t)pos + 1 || sl->from_arg == (uint8_t)pos + 1)
+            set_ptr_code(&sl->ptr, w);
+    }
+}
+
+static void mark_arg_ptr(dx_fn_t *x, int pos, uint8_t w) {
+    if (pos < 0 || (unsigned)pos >= DX_MAX_ARGS)
+        return;
+    set_ptr_code(&x->pp[pos], w);
+    if (w == 1)
+        x->pw[pos] = 1;
+    sync_arg_slots(x, pos, w);
+}
+
+static void mark_slot_ptr(dx_fn_t *x, dx_slot_t *sl, uint8_t w) {
+    if (!sl)
+        return;
+    set_ptr_code(&sl->ptr, w);
+    if (sl->home)
+        mark_arg_ptr(x, (int)sl->home - 1, w);
+    else if (sl->from_arg)
+        mark_arg_ptr(x, (int)sl->from_arg - 1, w);
+}
+
+// Leading "aN" or "var_<hex>" in an address expression (exact or "name + ...").
+static bool name_arg_or_var(const char *s, int *apos, int32_t *voff) {
+    const char *p;
+    unsigned n = 0, hex = 0, nd = 0;
+    if (!s)
+        return false;
+    if (s[0] == 'a' && s[1] >= '1' && s[1] <= '9') {
+        for (p = s + 1; *p >= '0' && *p <= '9'; p++)
+            n = n * 10u + (unsigned)(*p - '0');
+        if (n && (*p == 0 || *p == ' ' || *p == '+' || *p == '-')) {
+            *apos = (int)n - 1;
+            return true;
+        }
+    }
+    if (s[0] != 'v' || s[1] != 'a' || s[2] != 'r' || s[3] != '_')
+        return false;
+    for (p = s + 4; (*p >= '0' && *p <= '9') || (*p >= 'A' && *p <= 'F') ||
+                    (*p >= 'a' && *p <= 'f');
+         p++) {
+        hex = hex * 16u + (unsigned)(*p <= '9' ? *p - '0' : *p <= 'F' ? *p - 'A' + 10
+                                                                       : *p - 'a' + 10);
+        nd++;
+    }
+    if (!nd || (*p && *p != ' ' && *p != '+' && *p != '-'))
+        return false;
+    *voff = -(int32_t)hex;
+    return true;
+}
+
+static void mark_named_ptrs(dx_fn_t *x, const char *s, uint8_t w) {
+    int apos = -1;
+    int32_t voff = 0;
+    for (size_t i = 0; i < RE_VEC_LEN(&x->vars); i++) {
+        dx_var_t *v = RE_VEC_PTR(&x->vars, dx_var_t, i);
+        if (v->name && re_str_eq_cstr(re_str(v->name), s)) {
+            set_ptr_code(&v->ptr, w);
+            if (w == 1)
+                v->w = 1;
+        }
+    }
+    if (name_arg_or_var(s, &apos, &voff)) {
+        if (apos >= 0)
+            mark_arg_ptr(x, apos, w);
+        else
+            mark_slot_ptr(x, dx_slot(x, voff, false), w);
+        return;
+    }
+    for (size_t i = 0; i < RE_VEC_LEN(&x->slots); i++) {
+        dx_slot_t *sl = RE_VEC_PTR(&x->slots, dx_slot_t, i);
+        const char *nm = dx_slot_name(x, sl->off);
+        if (nm && re_str_eq_cstr(re_str(nm), s))
+            mark_slot_ptr(x, sl, w);
+    }
+}
+
+void dx_mark_ptr(dx_fn_t *x, const dx_val_t *a, uint8_t w) {
+    if (!a)
+        return;
+    if (a->ent)
+        mark_arg_ptr(x, dx_arg_pos(x, a->ent - 1u), w);
+    if (a->astk)
+        mark_slot_ptr(x, dx_slot(x, a->aoff, false), w);
+    if (a->s)
+        mark_named_ptrs(x, a->s, w);
 }
 
 static int64_t at_width(int64_t c, uint8_t w, bool sgn) {
@@ -279,6 +391,7 @@ const char *dx_reg_name(dx_fn_t *x, unsigned reg, uint8_t w) {
 
 const char *dx_mint(dx_fn_t *x, uint8_t w, int reg) {
     dx_var_t v;
+    memset(&v, 0, sizeof(v));
     v.name = dx_text(x->a, DX_P_PRIMARY, w, "v%u", ++x->next_v).s;
     v.w = w ? w : 8;
     v.reg = (int16_t)reg;

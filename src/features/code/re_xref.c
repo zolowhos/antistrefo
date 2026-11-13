@@ -250,6 +250,15 @@ static int cmp_rev(const void *a, const void *b, void *ctx) {
     return ta > tb ? 1 : 0;
 }
 
+static void finish_indexes(re_xrefset_t *out, re_arena_t *a) {
+    re_vec_sort(&out->fwd, cmp_fwd, NULL);
+    for (size_t i = 0; i < RE_VEC_LEN(&out->fwd); i++) {
+        uint32_t idx = (uint32_t)i;
+        RE_VEC_PUSH(&out->rev, a, idx);
+    }
+    re_vec_sort(&out->rev, cmp_rev, out);
+}
+
 void re_xref_build(re_code_t *c, const re_fscan_t *scan, const re_pe_t *pe, re_arena_t *a,
                    re_xrefset_t *out) {
     xr_ctx_t x;
@@ -282,12 +291,111 @@ void re_xref_build(re_code_t *c, const re_fscan_t *scan, const re_pe_t *pe, re_a
         RE_VEC_PUSH(&out->fwd, a, r);
     }
     scan_ptr_tables(&x, a, out);
-    re_vec_sort(&out->fwd, cmp_fwd, NULL);
-    for (size_t i = 0; i < RE_VEC_LEN(&out->fwd); i++) {
-        uint32_t idx = (uint32_t)i;
-        RE_VEC_PUSH(&out->rev, a, idx);
+    finish_indexes(out, a);
+}
+
+// GOT/PLT slot VA -> name from the image import table.
+static void build_image_imports(const re_image_t *im, re_arena_t *a, re_vec_t *out) {
+    size_t i;
+    for (i = 0; i < RE_VEC_LEN(&im->imports); i++) {
+        const re_image_imp_t *imp = RE_VEC_PTR(&im->imports, re_image_imp_t, i);
+        add_named(a, out, imp->slot, imp->name);
     }
-    re_vec_sort(&out->rev, cmp_rev, out);
+    re_vec_sort(out, cmp_va, NULL);
+}
+
+static void build_image_syms(const re_image_t *im, re_arena_t *a, re_vec_t *out) {
+    size_t i;
+    for (i = 0; i < RE_VEC_LEN(&im->symbols); i++) {
+        const re_image_sym_t *s = RE_VEC_PTR(&im->symbols, re_image_sym_t, i);
+        if (s->kind == 1 && s->va && s->name.n)
+            add_named(a, out, s->va, s->name);
+    }
+    re_vec_sort(out, cmp_va, NULL);
+}
+
+// A PLT stub is jmp qword ptr [rip+disp32] (ff 25 xx xx xx xx). Modern stubs may
+// start with endbr64 (f3 0f 1e fa) and a BND prefix (f2) before the jmp. The memory
+// operand is the GOT slot that already carries the import name.
+static bool plt_got_slot(re_code_t *c, uint64_t plt, uint64_t *got) {
+    re_span_t b;
+    int32_t disp;
+    size_t i = 0;
+    if (!re_code_at(c, plt, &b) || b.n < 6u)
+        return false;
+    if (b.n >= 4u && b.p[0] == 0xF3 && b.p[1] == 0x0F && b.p[2] == 0x1E && b.p[3] == 0xFA)
+        i = 4;
+    if (i < b.n && b.p[i] == 0xF2)
+        i++;
+    if (i + 6u > b.n || b.p[i] != 0xFF || b.p[i + 1] != 0x25)
+        return false;
+    disp = (int32_t)((uint32_t)b.p[i + 2] | ((uint32_t)b.p[i + 3] << 8) |
+                     ((uint32_t)b.p[i + 4] << 16) | ((uint32_t)b.p[i + 5] << 24));
+    *got = plt + (uint64_t)i + 6u + (uint64_t)(int64_t)disp;
+    return true;
+}
+
+static void classify_image(const xr_ctx_t *x, re_xref_t *r) {
+    const named_t *n;
+    uint64_t got = 0;
+    r->name = re_str("");
+    r->rva = (uint32_t)(r->to - x->code->base);
+    r->flags = 0;
+    n = find_named(&x->imports, r->to);
+    if (!n && plt_got_slot(x->code, r->to, &got))
+        n = find_named(&x->imports, got);
+    if (n) {
+        r->name = n->name;
+        r->flags |= RE_XRF_IMPORT;
+    } else if ((n = find_named(&x->exports, r->to)) != NULL) {
+        r->name = n->name;
+        r->flags |= RE_XRF_EXPORT;
+    } else if ((n = find_named(&x->strings, r->to)) != NULL) {
+        r->name = n->name;
+        r->flags |= RE_XRF_STRING;
+    }
+    if (re_func_index_of(x->scan, r->to) >= 0)
+        r->flags |= RE_XRF_CODE;
+    if (r->flags == 0)
+        r->flags |= RE_XRF_OUTSIDE;
+}
+
+void re_xref_build_image(re_code_t *c, const re_fscan_t *scan, const re_image_t *im,
+                         re_arena_t *a, re_xrefset_t *out) {
+    const re_pe_t *pe = im ? re_image_pe(im) : NULL;
+    xr_ctx_t x;
+    if (pe) {
+        re_xref_build(c, scan, pe, a, out);
+        return;
+    }
+    x.code = c;
+    x.pe = NULL;
+    x.scan = scan;
+    re_vec_init(&out->fwd, sizeof(re_xref_t));
+    re_vec_init(&out->rev, sizeof(uint32_t));
+    out->n_indirect = 0;
+    re_vec_init(&x.imports, sizeof(named_t));
+    re_vec_init(&x.exports, sizeof(named_t));
+    re_vec_init(&x.strings, sizeof(named_t));
+    if (im) {
+        build_image_imports(im, a, &x.imports);
+        build_image_syms(im, a, &x.exports);
+    }
+    build_strings(c, a, &x.strings);
+    for (size_t i = 0; i < RE_VEC_LEN(&scan->edges); i++) {
+        const re_edge_t *e = RE_VEC_PTR(&scan->edges, re_edge_t, i);
+        re_xref_t r;
+        if (!e->has_to) {
+            out->n_indirect++;
+            continue;
+        }
+        r.from = e->from;
+        r.to = e->to;
+        r.kind = kind_of(e->kind);
+        classify_image(&x, &r);
+        RE_VEC_PUSH(&out->fwd, a, r);
+    }
+    finish_indexes(out, a);
 }
 
 // The first index whose key is at or past va, in either direction.

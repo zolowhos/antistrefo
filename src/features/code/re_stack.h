@@ -51,8 +51,12 @@ typedef struct {
 
 // Analyse one function. The walk is linear from the entry, which is enough for a
 // prologue and an argument scan, and it stops at the first address it cannot
-// decode rather than guessing past the end.
+// decode rather than guessing past the end. abi of RE_CC_UNKNOWN keeps the old
+// per-function scorer; RE_CC_MS64 or RE_CC_SYSV counts parameters only in that
+// convention (the image decides; see re_stack_abi_of).
 void re_stack_analyze(re_code_t *c, const re_func_t *f, re_arena_t *a, re_stack_t *out);
+void re_stack_analyze_abi(re_code_t *c, const re_func_t *f, re_arena_t *a, uint8_t abi,
+                          re_stack_t *out);
 
 // The convention's name, for display.
 const char *re_cc_name(uint8_t cc);
@@ -62,14 +66,15 @@ const char *re_cc_name(uint8_t cc);
 // re_stack_t::arg_regs holds, so this is how a position becomes a register name.
 const char *re_cc_arg_reg_name(uint8_t cc, uint32_t pos);
 
-// True when this PE imports ntoskrnl, hal, or FLTMGR. A driver is never SysV.
+// SysV for ELF64, Microsoft x64 for every PE32+. Unknown when the image is neither.
+uint8_t re_stack_abi_of(const re_image_t *im);
+
+// True when this PE is Microsoft x64. Every valid PE32+ is; drivers still match.
 bool re_stack_image_ms64(const re_pe_t *pe);
 
 // Force ms64 on that image. Callee-saved registers are dropped from the parameter
-// list, and the shadow slots rsp+8 through rsp+0x20 are not locals. A PE with no
-// such import is left as the scorer reported it, including SysV.
+// list, and the shadow slots rsp+8 through rsp+0x20 are not locals.
 void re_stack_apply_image(re_stack_t *out, const re_pe_t *pe);
-
 // The return type the signature prints. xmm0 is a double; everything else is rax.
 const char *re_cc_ret_type(const re_stack_t *st);
 #ifdef __cplusplus

@@ -339,7 +339,7 @@ extern "C" int re_cmd_get_stack_frame_variables(re_ctx_t *ctx, const char *path,
     size_t i;
     if (!load_fn(ctx, path, argc, argv, false, &f, &pe, &code, &scan, &fn))
         return re_err_exit_code(ctx->err->code);
-    re_stack_analyze(&code, fn, ctx->arena, &st);
+    re_stack_analyze_abi(&code, fn, ctx->arena, RE_CC_MS64, &st);
     re_stack_apply_image(&st, &pe);
     begin_out(ctx, &w, "get_stack_frame_variables");
     emit_func(&w, fn);

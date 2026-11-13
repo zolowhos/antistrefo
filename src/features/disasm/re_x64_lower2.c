@@ -399,7 +399,8 @@ static bool lower2_modrm(re_ir_func_t *f, re_arena_t *a, const re_insn_t *in, un
     }
     if (op == 0x8F)
         return lower_pop(f, a, in);
-    if (op >= 0x50 && op <= 0x57)
+    // 68/6A are push imm; 50..57 are push reg. Both share lower_push.
+    if (op == 0x68 || op == 0x6A || (op >= 0x50 && op <= 0x57))
         return lower_push(f, a, in);
     if (op >= 0x58 && op <= 0x5F)
         return lower_pop(f, a, in);
@@ -427,11 +428,28 @@ static bool lower2_modrm(re_ir_func_t *f, re_arena_t *a, const re_insn_t *in, un
 // The map zero tranche: everything the integer block and the forms above did
 // not claim. The flag only instructions (clc, stc, cli and friends) stay
 // unmodelled on purpose: a wrong flag write would be worse than a comment.
+// leave: mov rsp, rbp then pop rbp. Same effect as the two-instruction epilogue.
+static bool lower_leave(re_ir_func_t *f, re_arena_t *a, const re_insn_t *in) {
+    re_ir_op_t o = x64_lower_mk(RE_OP_VAR);
+    re_insn_t pop;
+    (void)in;
+    o.out = re_ir_vn(RE_SPACE_REG, 8, 4); // rsp
+    o.in[0] = re_ir_vn(RE_SPACE_REG, 8, 5); // rbp
+    if (!x64_lower_push(f, a, o))
+        return false;
+    pop = (re_insn_t){0};
+    pop.insn_id = 0x5D; // pop rbp
+    pop.opsize = 8;
+    return lower_pop(f, a, &pop);
+}
+
 bool x64_lower2(const re_insn_t *in, re_ir_func_t *f, re_arena_t *a) {
     unsigned op = RE_INSN_OPCODE(in);
     re_varnode_t count;
     if (RE_INSN_MAP(in) != 0 || !x64_lower_uniq_ok(f))
         return false;
+    if (op == 0xC9)
+        return lower_leave(f, a, in);
     if (op == 0x90)
         return x64_ld_nop(f, a); // nop, and pause under F3: both do nothing
     if (op >= 0x91 && op <= 0x97)
@@ -445,7 +463,7 @@ bool x64_lower2(const re_insn_t *in, re_ir_func_t *f, re_arena_t *a) {
     // also holds the map one tranche; everything below stays here.
     if ((op >= 0x10 && op <= 0x15) || (op >= 0x18 && op <= 0x1D) ||
         (op >= 0x80 && op <= 0x83 && ((in->reg & 7u) == 2u || (in->reg & 7u) == 3u)) ||
-        ((op == 0xF6 || op == 0xF7) && (in->reg & 7u) == 0u))
+        ((op == 0xF6 || op == 0xF7) && (in->reg & 7u) == 0u) || op == 0xA8 || op == 0xA9)
         return x64_lower3_map0(in, f, a);
     if (op == 0xCD)
         return x64_ld_int(f, a, in->imm);

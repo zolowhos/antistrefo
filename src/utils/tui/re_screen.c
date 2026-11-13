@@ -112,6 +112,13 @@ void re_screen_clear(re_screen_t *s) {
         s->cell[i].cols = 1;
         s->cell[i].style = (uint8_t)RE_ST_NONE;
         s->cell[i].zone = RE_SCREEN_ZONE_NONE;
+        s->cell[i].fr = 0;
+        s->cell[i].fg = 0;
+        s->cell[i].fb = 0;
+        s->cell[i].br = 0;
+        s->cell[i].b_g = 0;
+        s->cell[i].bb = 0;
+        s->cell[i].rgb_bg = 0;
     }
     // A clear is a new frame. Zone ids are drawing order within that frame, so the
     // counter has to start over with the cells. Left running, it walks up to the
@@ -141,6 +148,13 @@ void re_screen_put(re_screen_t *s, uint16_t y, uint16_t x, const char *glyph, ui
     c->cols = w;
     c->style = style;
     c->zone = zone;
+    c->fr = 0;
+    c->fg = 0;
+    c->fb = 0;
+    c->br = 0;
+    c->b_g = 0;
+    c->bb = 0;
+    c->rgb_bg = 0;
     // A double width glyph claims the next column, so whatever was there has to be
     // overwritten as a continuation. Leaving it would let a stale glyph show through
     // on the right half of the character.
@@ -150,7 +164,51 @@ void re_screen_put(re_screen_t *s, uint16_t y, uint16_t x, const char *glyph, ui
         c2->cols = 0;
         c2->style = style;
         c2->zone = zone;
+        c2->fr = 0;
+        c2->fg = 0;
+        c2->fb = 0;
+        c2->br = 0;
+        c2->b_g = 0;
+        c2->bb = 0;
+        c2->rgb_bg = 0;
     }
+}
+
+static void set_rgb_cell(re_cell_t *c, uint8_t r, uint8_t g, uint8_t b, uint8_t br, uint8_t bg,
+                         uint8_t bb, uint8_t with_bg) {
+    c->style = (uint8_t)RE_ST_RGB;
+    c->fr = r;
+    c->fg = g;
+    c->fb = b;
+    c->br = br;
+    c->b_g = bg;
+    c->bb = bb;
+    c->rgb_bg = with_bg;
+}
+
+void re_screen_put_rgb(re_screen_t *s, uint16_t y, uint16_t x, const char *glyph, uint8_t r,
+                       uint8_t g, uint8_t b, uint8_t zone) {
+    re_cell_t *c;
+    if (!re_screen_inside(s, y, x) || !glyph)
+        return;
+    re_screen_put(s, y, x, glyph, (uint8_t)RE_ST_RGB, zone);
+    c = at(s, y, x);
+    set_rgb_cell(c, r, g, b, 0, 0, 0, 0);
+    if (c->cols == 2 && re_screen_inside(s, y, (uint16_t)(x + 1u)))
+        set_rgb_cell(at(s, y, (uint16_t)(x + 1u)), r, g, b, 0, 0, 0, 0);
+}
+
+void re_screen_put_rgb_bg(re_screen_t *s, uint16_t y, uint16_t x, const char *glyph, uint8_t fr,
+                          uint8_t fg, uint8_t fb, uint8_t br, uint8_t bg, uint8_t bb,
+                          uint8_t zone) {
+    re_cell_t *c;
+    if (!re_screen_inside(s, y, x) || !glyph)
+        return;
+    re_screen_put(s, y, x, glyph, (uint8_t)RE_ST_RGB, zone);
+    c = at(s, y, x);
+    set_rgb_cell(c, fr, fg, fb, br, bg, bb, 1);
+    if (c->cols == 2 && re_screen_inside(s, y, (uint16_t)(x + 1u)))
+        set_rgb_cell(at(s, y, (uint16_t)(x + 1u)), fr, fg, fb, br, bg, bb, 1);
 }
 
 static void blank(re_screen_t *s, uint16_t y, uint16_t x, uint8_t style, uint8_t zone) {

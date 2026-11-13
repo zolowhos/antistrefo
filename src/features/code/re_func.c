@@ -246,6 +246,38 @@ static void later_passes(walk_t *w, re_fscan_t *out) {
     out->partial = w->partial;
 }
 
+// ELF function symbols and .eh_frame FDE starts, after entries, same as PE exports.
+static void queue_image_seeds(walk_t *w, const re_image_t *im) {
+    size_t i;
+    for (i = 0; i < RE_VEC_LEN(&im->symbols); i++) {
+        const re_image_sym_t *s = RE_VEC_PTR(&im->symbols, re_image_sym_t, i);
+        if (s->kind == 1 && s->va)
+            re_walk_queue(w, s->va);
+    }
+    for (i = 0; i < RE_VEC_LEN(&im->bounds); i++) {
+        const re_image_bound_t *b = RE_VEC_PTR(&im->bounds, re_image_bound_t, i);
+        if (b->va)
+            re_walk_queue(w, b->va);
+    }
+}
+
+static void name_image_syms(const re_image_t *im, re_fscan_t *out) {
+    size_t i;
+    for (i = 0; i < RE_VEC_LEN(&im->symbols); i++) {
+        const re_image_sym_t *s = RE_VEC_PTR(&im->symbols, re_image_sym_t, i);
+        long idx;
+        re_func_t *f;
+        if (s->kind != 1 || s->name.n == 0 || !s->va)
+            continue;
+        idx = re_func_index_of(out, s->va);
+        if (idx < 0)
+            continue;
+        f = RE_VEC_PTR(&out->funcs, re_func_t, (size_t)idx);
+        if (f && f->va == s->va && f->name.n == 0)
+            f->name = s->name;
+    }
+}
+
 void re_func_scan(re_code_t *c, re_arena_t *a, re_fscan_t *out) {
     re_vec_t queue;
     re_vec_t seeds;
@@ -270,6 +302,7 @@ void re_func_scan(re_code_t *c, re_arena_t *a, re_fscan_t *out) {
         } else if (c->image) {
             for (uint8_t i = 0; i < re_image_n_entry(c->image); i++)
                 re_walk_queue(&w, re_image_entry(c->image, i));
+            queue_image_seeds(&w, c->image);
         }
     }
     // The starts nothing branches to, queued after the ones a reader would expect, so
@@ -284,6 +317,8 @@ void re_func_scan(re_code_t *c, re_arena_t *a, re_fscan_t *out) {
     mark_record_overlaps(out);
     if (re_code_pe(c))
         name_exports(re_code_pe(c), out);
+    else if (c->image)
+        name_image_syms(c->image, out);
     name_seeds(&seeds, out);
     // The dispatch slots a driver fills in. PE is reached through the image.
     if (re_code_pe(c))
@@ -321,6 +356,35 @@ const re_func_t *re_func_at(const re_fscan_t *s, size_t index) {
     if (index >= RE_VEC_LEN(&s->funcs))
         return NULL;
     return RE_VEC_PTR(&s->funcs, re_func_t, index);
+}
+
+const re_func_t *re_func_ensure(re_code_t *c, re_fscan_t *scan, re_arena_t *a, uint64_t va) {
+    long idx = re_func_index_of(scan, va);
+    const re_func_t *have;
+    re_vec_t queue;
+    walk_t w;
+    re_insn_t in;
+    if (idx >= 0) {
+        have = re_func_at(scan, (size_t)idx);
+        return (have && have->va == va) ? have : NULL;
+    }
+    if (!re_code_in_code(c, va) || re_code_hostile(c, va))
+        return NULL;
+    if (!re_code_insn(c, va, &in) || in.size == 0)
+        return NULL;
+    re_vec_init(&queue, sizeof(uint64_t));
+    walk_setup(&w, c, a, scan, &queue);
+    re_walk_queue(&w, va);
+    re_walk_drain(&w, 0);
+    re_vec_sort(&scan->funcs, cmp_va, NULL);
+    mark_record_overlaps(scan);
+    if (c->image)
+        name_image_syms(c->image, scan);
+    idx = re_func_index_of(scan, va);
+    if (idx < 0)
+        return NULL;
+    have = re_func_at(scan, (size_t)idx);
+    return (have && have->va == va) ? have : NULL;
 }
 
 long re_func_index_of(const re_fscan_t *s, uint64_t va) {

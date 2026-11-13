@@ -23,12 +23,12 @@ extern "C" {
 #define RE_GUI_CODE_MAX 48u
 #define RE_GUI_LIST_MAX 256u
 
-// Cached decompiled body for the pseudo-code tab. Lives with the model so the
-// interactive loop stays under the file-size gate.
+// Cached decompiled body for the pseudo-code tab. line/mark are arena-sized to
+// the full body so a long function scrolls instead of stopping at a fixed cut.
 typedef struct {
     re_strbuf_t buf;
-    const char *line[RE_PSEUDO_MAX];
-    uint8_t mark[RE_PSEUDO_MAX];
+    const char **line;
+    uint8_t *mark;
     size_t n;
     size_t built_for;
     bool started;

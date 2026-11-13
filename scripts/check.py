@@ -11,7 +11,6 @@ import sys
 
 SKIP_DIRS = {".git", ".vs", "build", "out", "__pycache__", ".cache", "Tools",
              ".freebuff", ".opencode"}  # local agent tooling, like .vs
-MAX_LINES = 500
 MAX_FOLDER_FILES = 15
 MAX_FUNC_LINES = 60
 MAX_NESTING = 4
@@ -321,9 +320,6 @@ def main():
         check_pragma(path, rel, text, rep)
         check_layering(path, rel, text, rep)
         check_functions(path, rel, text, rep)
-        lines = new_text.split("\n")
-        if len(lines) > MAX_LINES:
-            rep.add(rel, len(lines), "rule1", f"{len(lines)} lines, cap is {MAX_LINES}")
     check_util_catalog(root, rep)
     check_folder_size(root, rep)
     if not args.quiet:

@@ -373,7 +373,7 @@ bool re_cmd_parse(re_ctx_t *ctx, int argc, char **argv, int *first_positional, r
     ctx->exports_path = re_str(NULL);
     ctx->names_path = re_str(NULL);
     ctx->order_path = re_str(NULL);
-    ctx->engine = 0;
+    ctx->engine = 1;
     int pos = argc;
     for (int i = 0; i < argc; i++) {
         re_str_t a = re_str(argv[i]);

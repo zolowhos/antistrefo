@@ -61,7 +61,7 @@ static void decompile_one(dec_ctx_t *d, re_decomp_t *dc, const re_func_t *f, re_
     memset(slot, 0, sizeof(*slot));
     slot->text = "";
     re_strbuf_init(&sb, work);
-    re_stack_analyze(&d->an->code, f, work, &slot->st);
+    re_stack_analyze_abi(&d->an->code, f, work, re_stack_abi_of(d->an->code.image), &slot->st);
     slot->ok = re_decompile_ok(dc, f);
     if (slot->ok)
         re_decompile_func(dc, f, &slot->st, &sb);

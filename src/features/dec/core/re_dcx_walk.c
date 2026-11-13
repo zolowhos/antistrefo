@@ -34,6 +34,14 @@ static const char *const kNoReturn[] = {
     "KeBugCheckEx",
     "RtlRaiseStatus",
     "longjmp",
+    // gcc/glibc stack-protector and assert paths on SysV.
+    "__stack_chk_fail",
+    "__stack_chk_fail_local",
+    "__assert_fail",
+    "__assert_perror_fail",
+    "pthread_exit",
+    "__cxa_throw",
+    "__cxa_rethrow",
 };
 
 static bool name_noreturn(re_str_t n) {
@@ -46,7 +54,7 @@ static bool name_noreturn(re_str_t n) {
 // True when the call at in never returns: a known import, a function the scanner
 // proved has no return path, or a call the compiler followed with an int3, which is
 // how MSVC marks the end of a path that a noreturn call has ended.
-static bool call_noreturn(const dx_fn_t *x, const re_insn_t *in) {
+bool dx_call_noreturn(const dx_fn_t *x, const re_insn_t *in) {
     const re_xref_t *xr;
     re_insn_t nx;
     if (!in->is_call)
@@ -86,7 +94,7 @@ static bool halts(const re_insn_t *in) {
 bool dx_ends_block(const dx_fn_t *x, const re_insn_t *in) {
     if (in->is_return || (in->is_branch && !in->is_call))
         return true;
-    return halts(in) || call_noreturn(x, in);
+    return halts(in) || dx_call_noreturn(x, in);
 }
 
 const re_jtable_t *dx_table_at(const dx_fn_t *x, uint64_t va) {
@@ -141,8 +149,6 @@ static void walk_from(dx_fn_t *x, wk_t *k, uint64_t va) {
         for (uint32_t i = 0; i < in.size; i++)
             k->seen[va - k->lo + i] |= 1u;
         RE_VEC_PUSH(&x->insns, x->a, in);
-        if (RE_VEC_LEN(&x->insns) >= DX_MAX_INSNS)
-            return;
         follow(x, k, &in);
         if (dx_ends_block(x, &in)) {
             // the next instruction, if anything reaches it, starts a block
@@ -228,7 +234,7 @@ uint8_t *dx_walk(dx_fn_t *x, uint64_t *lo) {
     if (!k.seen)
         return NULL;
     want(&k, x->a, k.lo);
-    for (size_t i = 0; i < RE_VEC_LEN(&k.work) && RE_VEC_LEN(&x->insns) < DX_MAX_INSNS; i++)
+    for (size_t i = 0; i < RE_VEC_LEN(&k.work); i++)
         walk_from(x, &k, RE_VEC_AT(&k.work, uint64_t, i));
     if (!order_insns(x, k.lo))
         return NULL;

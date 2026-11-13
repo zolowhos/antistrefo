@@ -1,7 +1,7 @@
-// test_dc_abi.c - a kernel PE is Microsoft x64, and a save is not a parameter.
+// test_dc_abi.c - every PE32+ is Microsoft x64, and a save is not a parameter.
 // Module: test (C11).
-// Owns: the FLTMGR force and the shadow-slot rule.
-// Depends: re_stack. A PE with no kernel import keeps the scorer's answer.
+// Owns: the PE force and the shadow-slot rule.
+// Depends: re_stack. Subsystem 0 still forces ms64.
 #include "re_test.h"
 
 #include <string.h>
@@ -65,7 +65,7 @@ static void check_fltmgr(void) {
     re_arena_free(&a);
 }
 
-static void check_user_pe_unchanged(void) {
+static void check_user_pe_ms64(void) {
     re_arena_t a;
     re_pe_t pe;
     re_arena_init(&a, 4096);
@@ -75,11 +75,12 @@ static void check_user_pe_unchanged(void) {
     RE_CHECK(re_stack_image_ms64(&pe));
     re_stack_apply_image(&s, &pe);
     RE_CHECK_EQ_U(s.cc, RE_CC_MS64);
+    // Subsystem 0 is still a PE32+: the Microsoft ABI applies.
     pe.subsystem = 0;
     s = saved_rbx();
-    RE_CHECK(!re_stack_image_ms64(&pe));
+    RE_CHECK(re_stack_image_ms64(&pe));
     re_stack_apply_image(&s, &pe);
-    RE_CHECK_EQ_U(s.cc, RE_CC_SYSV);
+    RE_CHECK_EQ_U(s.cc, RE_CC_MS64);
     re_arena_free(&a);
 }
 
@@ -93,7 +94,8 @@ static void check_return(void) {
 
 int main(void) {
     check_fltmgr();
-    check_user_pe_unchanged();
+    check_user_pe_ms64();
     check_return();
+    RE_CHECK_EQ_U(re_stack_abi_of(NULL), RE_CC_UNKNOWN);
     return re_test_report("dc_abi");
 }

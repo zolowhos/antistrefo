@@ -38,20 +38,33 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
 endif()
 
-# Clang LTO needs llvm-ar / llvm-ranlib. Distros often ship versioned names only.
-if(CMAKE_C_COMPILER_ID MATCHES "Clang" AND NOT MSVC)
-    find_program(RE_LLVM_AR NAMES llvm-ar llvm-ar-20 llvm-ar-19 llvm-ar-18 llvm-ar-17)
-    find_program(RE_LLVM_RANLIB NAMES llvm-ranlib llvm-ranlib-20 llvm-ranlib-19
-        llvm-ranlib-18 llvm-ranlib-17)
-    if(RE_LLVM_AR)
-        set(CMAKE_AR "${RE_LLVM_AR}" CACHE FILEPATH "" FORCE)
-        set(CMAKE_C_COMPILER_AR "${RE_LLVM_AR}" CACHE FILEPATH "" FORCE)
-        set(CMAKE_CXX_COMPILER_AR "${RE_LLVM_AR}" CACHE FILEPATH "" FORCE)
-    endif()
-    if(RE_LLVM_RANLIB)
-        set(CMAKE_RANLIB "${RE_LLVM_RANLIB}" CACHE FILEPATH "" FORCE)
-        set(CMAKE_C_COMPILER_RANLIB "${RE_LLVM_RANLIB}" CACHE FILEPATH "" FORCE)
-        set(CMAKE_CXX_COMPILER_RANLIB "${RE_LLVM_RANLIB}" CACHE FILEPATH "" FORCE)
+# Clang LTO needs an LTO-aware archiver. On Linux that is llvm-ar. On Windows,
+# clang.exe still targets the MSVC ABI (MSVC is false), and lld-link only
+# LTO-scans bitcode inside MSVC-style libraries from llvm-lib; GNU archives
+# from llvm-ar leave every static-lib symbol "undefined" at link time.
+if(CMAKE_C_COMPILER_ID MATCHES "Clang")
+    if(WIN32 AND NOT MINGW)
+        find_program(RE_LLVM_LIB NAMES llvm-lib)
+        if(RE_LLVM_LIB)
+            set(CMAKE_AR "${RE_LLVM_LIB}" CACHE FILEPATH "" FORCE)
+            set(CMAKE_C_COMPILER_AR "${RE_LLVM_LIB}" CACHE FILEPATH "" FORCE)
+            set(CMAKE_CXX_COMPILER_AR "${RE_LLVM_LIB}" CACHE FILEPATH "" FORCE)
+        endif()
+    elseif(NOT MSVC)
+        find_program(RE_LLVM_AR NAMES llvm-ar llvm-ar-20 llvm-ar-19 llvm-ar-18
+            llvm-ar-17)
+        find_program(RE_LLVM_RANLIB NAMES llvm-ranlib llvm-ranlib-20
+            llvm-ranlib-19 llvm-ranlib-18 llvm-ranlib-17)
+        if(RE_LLVM_AR)
+            set(CMAKE_AR "${RE_LLVM_AR}" CACHE FILEPATH "" FORCE)
+            set(CMAKE_C_COMPILER_AR "${RE_LLVM_AR}" CACHE FILEPATH "" FORCE)
+            set(CMAKE_CXX_COMPILER_AR "${RE_LLVM_AR}" CACHE FILEPATH "" FORCE)
+        endif()
+        if(RE_LLVM_RANLIB)
+            set(CMAKE_RANLIB "${RE_LLVM_RANLIB}" CACHE FILEPATH "" FORCE)
+            set(CMAKE_C_COMPILER_RANLIB "${RE_LLVM_RANLIB}" CACHE FILEPATH "" FORCE)
+            set(CMAKE_CXX_COMPILER_RANLIB "${RE_LLVM_RANLIB}" CACHE FILEPATH "" FORCE)
+        endif()
     endif()
 endif()
 
@@ -73,6 +86,11 @@ else()
     target_compile_options(re_flags INTERFACE
         -Wall -Wextra -Wshadow -Wpointer-arith -Wcast-qual
         $<$<BOOL:${RE_WERROR}>:-Werror>)
+endif()
+# clang.exe targets the MSVC CRT without setting MSVC, and that CRT deprecates
+# getenv and fopen unless this macro is set. One definition covers every target.
+if(WIN32)
+    target_compile_definitions(re_flags INTERFACE _CRT_SECURE_NO_WARNINGS)
 endif()
 
 # ---- re_utils: the shared utility layer, C11, no exceptions and no globals ----
@@ -164,6 +182,7 @@ src/cli/app/main.cpp
     src/cli/screen/re_gui_model.c
     src/cli/screen/re_gui.c
     src/cli/screen/bg/re_gui_deep.c
+    src/cli/screen/bg/re_gui_load.c
     src/cli/screen/re_gui_menu.c
     src/cli/cmds/re_context_cmd.c
     src/cli/cmds/re_ida_cmds.c

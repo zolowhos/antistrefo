@@ -27,6 +27,20 @@ static bool keep_cached(re_analysis_t *an, const re_func_t *f) {
     return !re_user_text_stale(&m, &an->xs, an->image.base, f);
 }
 
+static void pseudo_index(re_gui_pseudo_t *ps, re_arena_t *a) {
+    size_t need = re_pseudo_line_count(ps->buf.p);
+    ps->line = NULL;
+    ps->mark = NULL;
+    ps->n = 0;
+    if (!need)
+        return;
+    ps->line = (const char **)re_arena_alloc(a, need * sizeof(*ps->line));
+    ps->mark = (uint8_t *)re_arena_alloc(a, need * sizeof(*ps->mark));
+    if (!ps->line || !ps->mark)
+        return;
+    ps->n = re_pseudo_split(ps->buf.p, ps->line, ps->mark, need);
+}
+
 void re_gui_pseudo_fill(re_gui_pseudo_t *ps, re_arena_t *a, re_analysis_t *an, size_t sel) {
     const re_func_t *f = NULL;
     bool stale = false;
@@ -46,6 +60,8 @@ void re_gui_pseudo_fill(re_gui_pseudo_t *ps, re_arena_t *a, re_analysis_t *an, s
     ps->built_for = sel;
     re_strbuf_clear(&ps->buf);
     ps->n = 0;
+    ps->line = NULL;
+    ps->mark = NULL;
     if (!f)
         return;
     re_str_t pre;
@@ -56,7 +72,7 @@ void re_gui_pseudo_fill(re_gui_pseudo_t *ps, re_arena_t *a, re_analysis_t *an, s
     if (!stale && an->db && re_db_decomp(an->db, sel, &pre, &pre_ok) && pre_ok && pre.n) {
         re_strbuf_append(&ps->buf, pre.p, pre.n);
         re_strbuf_putc(&ps->buf, 0);
-        ps->n = re_pseudo_split(ps->buf.p, ps->line, ps->mark, RE_PSEUDO_MAX);
+        pseudo_index(ps, a);
         return;
     }
     re_decomp_t d;
@@ -72,8 +88,12 @@ void re_gui_pseudo_fill(re_gui_pseudo_t *ps, re_arena_t *a, re_analysis_t *an, s
     if (ps->ok)
         re_decompile_func(&d, f, &st, &ps->buf);
     re_strbuf_putc(&ps->buf, 0);
-    ps->n = re_pseudo_split(ps->buf.p, ps->line, ps->mark, RE_PSEUDO_MAX);
+    pseudo_index(ps, a);
     if (!ps->n) {
+        ps->line = (const char **)re_arena_alloc(a, sizeof(*ps->line));
+        ps->mark = (uint8_t *)re_arena_alloc(a, sizeof(*ps->mark));
+        if (!ps->line || !ps->mark)
+            return;
         ps->line[0] = "/\x2f this body did not lower: no instruction was recovered from it";
         ps->mark[0] = 1;
         ps->n = 1;

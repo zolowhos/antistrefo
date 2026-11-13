@@ -46,6 +46,11 @@ __pycache__/
 /scratch/
 /scripts/corpus/out/
 
+# DecBench sample kit download and live decompile output (never commit).
+# Lives under out/ so scripts/check.py skips it (SKIP_DIRS includes "out").
+/scripts/decbench/out/
+
+
 # local agent tooling; the rule gate reads tracked files only
 /.freebuff/
 /.opencode/

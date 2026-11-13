@@ -212,7 +212,6 @@ re_err_code_t re_elf_sections(re_span_t img, re_arena_t *a, re_image_t *im, uint
     const sh_t *str = NULL;
     const sh_t *dyn = NULL;
     const sh_t *dstr = NULL;
-    const sh_t *rela = NULL;
     sh_t *tabs;
     if (shnum == 0) {
         if (!read_sh(img, shoff, &first))
@@ -241,8 +240,6 @@ re_err_code_t re_elf_sections(re_span_t img, re_arena_t *a, re_image_t *im, uint
             return RE_E_NOMEM;
         if (tabs[i].type == SHT_DYNSYM)
             dyn = &tabs[i];
-        if (tabs[i].type == SHT_RELA && !rela)
-            rela = &tabs[i];
     }
     if (dyn && dyn->link < shnum)
         dstr = &tabs[dyn->link];
@@ -258,5 +255,15 @@ re_err_code_t re_elf_sections(re_span_t img, re_arena_t *a, re_image_t *im, uint
         if (e != RE_OK)
             return e;
     }
-    return relas(im, a, img, rela, dyn, dstr);
+    // Both .rela.dyn and .rela.plt carry import names; the first SHT_RELA alone
+    // misses JUMP_SLOT entries when .rela.dyn appears first.
+    for (uint16_t i = 0; i < shnum; i++) {
+        re_err_code_t e;
+        if (tabs[i].type != SHT_RELA)
+            continue;
+        e = relas(im, a, img, &tabs[i], dyn, dstr);
+        if (e != RE_OK)
+            return e;
+    }
+    return RE_OK;
 }

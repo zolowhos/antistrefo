@@ -177,7 +177,8 @@ static void count_locals(const flow_t *fl, re_stack_t *out) {
         out->slots[i] = fl->slots[i];
 }
 
-void re_stack_analyze(re_code_t *c, const re_func_t *f, re_arena_t *a, re_stack_t *out) {
+void re_stack_analyze_abi(re_code_t *c, const re_func_t *f, re_arena_t *a, uint8_t abi,
+                          re_stack_t *out) {
     flow_t fl;
     uint64_t va = f->va;
     uint8_t ms[RE_CC_MAX_ARGS];
@@ -215,7 +216,20 @@ void re_stack_analyze(re_code_t *c, const re_func_t *f, re_arena_t *a, re_stack_
     }
     n_ms = score(&fl, kMsArgs, 4, ms);
     n_sv = score(&fl, kSysvArgs, 6, sv);
-    if (n_sv > n_ms) {
+    // The image picks the convention. Parameters are then the registers that
+    // convention actually uses; a Microsoft save of rsi is not a SysV argument
+    // and a SysV read of rcx after rdi is not forced into ms64.
+    if (abi == RE_CC_MS64) {
+        out->cc = RE_CC_MS64;
+        out->n_params = n_ms;
+        for (i = 0; i < n_ms && i < RE_CC_MAX_ARGS; i++)
+            out->arg_regs[i] = ms[i];
+    } else if (abi == RE_CC_SYSV) {
+        out->cc = RE_CC_SYSV;
+        out->n_params = n_sv;
+        for (i = 0; i < n_sv && i < RE_CC_MAX_ARGS; i++)
+            out->arg_regs[i] = sv[i];
+    } else if (n_sv > n_ms) {
         out->cc = RE_CC_SYSV;
         out->n_params = n_sv;
         for (i = 0; i < n_sv && i < RE_CC_MAX_ARGS; i++)
@@ -227,6 +241,20 @@ void re_stack_analyze(re_code_t *c, const re_func_t *f, re_arena_t *a, re_stack_
             out->arg_regs[i] = ms[i];
     }
     count_locals(&fl, out);
+}
+
+void re_stack_analyze(re_code_t *c, const re_func_t *f, re_arena_t *a, re_stack_t *out) {
+    re_stack_analyze_abi(c, f, a, RE_CC_UNKNOWN, out);
+}
+
+uint8_t re_stack_abi_of(const re_image_t *im) {
+    if (!im)
+        return RE_CC_UNKNOWN;
+    if (im->kind == RE_IMAGE_ELF64)
+        return RE_CC_SYSV;
+    if (im->kind == RE_IMAGE_PE || re_image_pe(im))
+        return RE_CC_MS64;
+    return RE_CC_UNKNOWN;
 }
 
 const char *re_cc_name(uint8_t cc) {
@@ -251,38 +279,10 @@ const char *re_cc_arg_reg_name(uint8_t cc, uint32_t pos) {
     return "?";
 }
 
-static bool dll_stem(re_str_t dll, const char *want) {
-    size_t i;
-    size_t n = dll.n;
-    if (n >= 4 && (dll.p[n - 4] == '.'))
-        n -= 4;
-    for (i = 0; want[i]; i++) {
-        char c = i < n ? dll.p[i] : 0;
-        char w = want[i];
-        if (c >= 'A' && c <= 'Z')
-            c = (char)(c - 'A' + 'a');
-        if (c != w)
-            return false;
-    }
-    return i == n;
-}
-
 bool re_stack_image_ms64(const re_pe_t *pe) {
-    size_t i;
-    if (!pe || !pe->valid || !pe->pe32plus)
-        return false;
-    // A Windows image is Microsoft x64 whether it is a driver or a crackme.
-    // Subsystem 1 is native, 2 is GUI, 3 is console. Anything else keeps the
-    // scorer's answer, so a header with no Windows subsystem is not forced.
-    if (pe->subsystem == 1 || pe->subsystem == 2 || pe->subsystem == 3)
-        return true;
-    for (i = 0; i < RE_VEC_LEN(&pe->imports); i++) {
-        const re_pe_imp_t *im = RE_VEC_PTR(&pe->imports, re_pe_imp_t, i);
-        if (dll_stem(im->dll, "ntoskrnl") || dll_stem(im->dll, "hal") ||
-            dll_stem(im->dll, "fltmgr"))
-            return true;
-    }
-    return false;
+    // Every PE32+ is the Microsoft x64 ABI. Subsystem and import lists used to
+    // gate this; a PE with subsystem 0 then kept a SysV guess from rdi saves.
+    return pe && pe->valid && pe->pe32plus;
 }
 
 // SysV positions 2..5 are rdx, rcx, r8, r9. rdi and rsi are callee-saved on

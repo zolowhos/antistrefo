@@ -124,6 +124,35 @@ static bool lower_x87(const re_insn_t *in, re_ir_func_t *f, re_arena_t *a) {
     return x64_lower_push(f, a, o);
 }
 
+// fldz pushes +0.0. ST(0) is register 64. fld1 (D9 E8) is a different constant and
+// stays unlifted until its value is pinned the same way.
+static bool lower_fldz(const re_insn_t *in, re_ir_func_t *f, re_arena_t *a) {
+    re_ir_op_t o;
+    if (RE_INSN_OPCODE(in) != 0xD9 || in->mod != 3)
+        return false;
+    if ((in->reg & 7u) != 5u || (in->rm & 7u) != 6u)
+        return false;
+    o = x64_lower_mk(RE_OP_CONST);
+    o.out = re_ir_vn(RE_SPACE_REG, 8, 64);
+    o.const_val = 0;
+    return x64_lower_push(f, a, o);
+}
+
+// fstp to memory stores ST(0) and pops. D9 /3 is a float, DD /3 a double.
+// fstp st(0) (DD D8) only discards the x87 top. No integer state changes.
+static bool lower_fstp_mem(const re_insn_t *in, re_ir_func_t *f, re_arena_t *a) {
+    unsigned op = RE_INSN_OPCODE(in);
+    uint16_t w;
+    if (op == 0xDD && in->mod == 3 && (in->reg & 7u) == 3u && (in->rm & 7u) == 0u)
+        return x64_ld_nop(f, a);
+    if (in->mod == 3 || (in->reg & 7u) != 3u)
+        return false;
+    if (op != 0xD9 && op != 0xDD)
+        return false;
+    w = op == 0xD9 ? 4u : 8u;
+    return x64_ld_store_rm(f, a, in, re_ir_vn(RE_SPACE_REG, w, 64));
+}
+
 bool x64_lower_gap(const re_insn_t *in, re_ir_func_t *f, re_arena_t *a) {
     unsigned op = RE_INSN_OPCODE(in);
     unsigned map = RE_INSN_MAP(in);
@@ -134,6 +163,10 @@ bool x64_lower_gap(const re_insn_t *in, re_ir_func_t *f, re_arena_t *a) {
         return lower_string(in, f, a);
     if (map == 1 && (op == 0xB0 || op == 0xB1))
         return lower_cmpxchg(in, f, a);
+    if (map == 0 && lower_fldz(in, f, a))
+        return true;
+    if (map == 0 && lower_fstp_mem(in, f, a))
+        return true;
     if (map == 0 && (op == 0xD8 || op == 0xDC) && in->mod == 3)
         return lower_x87(in, f, a);
     return false;

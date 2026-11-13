@@ -63,7 +63,7 @@ static void emit_func(re_ctx_t *ctx, re_code_t *code, re_jw_t *w, const re_func_
         re_jw_kbool(w, "truncated", true);
     if (f->dispatch)
         re_jw_khex(w, "dispatch", f->dispatch, 16);
-    re_stack_analyze(code, f, ctx->arena, &st);
+    re_stack_analyze_abi(code, f, ctx->arena, pe ? RE_CC_MS64 : RE_CC_UNKNOWN, &st);
     re_stack_apply_image(&st, pe);
     re_jw_kcstr(w, "cc", re_cc_name(st.cc));
     re_jw_ku64(w, "params", st.n_params);

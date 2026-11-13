@@ -213,6 +213,27 @@ static void check_sysv(re_code_t *code) {
     RE_CHECK_EQ_U(s.cc, RE_CC_SYSV);
 }
 
+// Image ABI wins: the same rdi/rsi body is SysV under an ELF prior and has no
+// Microsoft parameters under a PE prior.
+static void check_abi_prior(re_code_t *code) {
+    re_func_t probe = probe_at(0x38, 7);
+    re_stack_t s;
+    memset(&s, 0, sizeof(s));
+    re_stack_analyze_abi(code, &probe, NULL, RE_CC_SYSV, &s);
+    RE_CHECK_EQ_U(s.cc, RE_CC_SYSV);
+    RE_CHECK_EQ_U(s.n_params, 2);
+    memset(&s, 0, sizeof(s));
+    re_stack_analyze_abi(code, &probe, NULL, RE_CC_MS64, &s);
+    RE_CHECK_EQ_U(s.cc, RE_CC_MS64);
+    RE_CHECK_EQ_U(s.n_params, 0);
+    // No distinctive arg reads: still SysV when the image says so.
+    probe = probe_at(0x32, 6);
+    memset(&s, 0, sizeof(s));
+    re_stack_analyze_abi(code, &probe, NULL, RE_CC_SYSV, &s);
+    RE_CHECK_EQ_U(s.cc, RE_CC_SYSV);
+    RE_CHECK_EQ_U(s.n_params, 0);
+}
+
 int main(void) {
     uint8_t img[IMG_BYTES];
     re_arena_t a;
@@ -238,6 +259,7 @@ int main(void) {
     check_tail(&code);
     check_no_args(&code);
     check_sysv(&code);
+    check_abi_prior(&code);
 
     // The entry function, through the scanner's own record rather than a hand built
     // extent, so the pass is exercised the way a command exercises it.

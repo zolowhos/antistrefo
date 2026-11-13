@@ -224,5 +224,19 @@ bool x64_lower_simd(const re_insn_t *in, re_ir_func_t *f, re_arena_t *a) {
         return lower_vcvt(f, a, in);
     if (op == 0x2Eu || op == 0x2Fu)
         return lower_vcmp(f, a, in);
+    // pxor xmm, xmm/m128: bitwise xor of the packed values.
+    if (op == 0xEFu) {
+        uint16_t w = packed_w(in);
+        re_varnode_t dst = re_ir_vn(RE_SPACE_REG, w, (uint16_t)in->reg);
+        re_varnode_t val;
+        re_ir_op_t o;
+        if (!rm_value(f, a, in, w, false, &val))
+            return false;
+        o = x64_lower_mk(RE_OP_INTXOR);
+        o.out = dst;
+        o.in[0] = dst;
+        o.in[1] = val;
+        return x64_lower_push(f, a, o);
+    }
     return false;
 }

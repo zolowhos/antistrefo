@@ -16,6 +16,10 @@ static void move_to(re_strbuf_t *out, uint16_t row, uint16_t col) {
 static bool same(const re_cell_t *a, const re_cell_t *b) {
     if (a->cols != b->cols || a->style != b->style)
         return false;
+    if (a->style == (uint8_t)RE_ST_RGB &&
+        (a->fr != b->fr || a->fg != b->fg || a->fb != b->fb || a->rgb_bg != b->rgb_bg ||
+         a->br != b->br || a->b_g != b->b_g || a->bb != b->bb))
+        return false;
     if (a->g[0] != b->g[0])
         return false;
     for (size_t i = 1; i < 5; i++)
@@ -77,13 +81,22 @@ static uint32_t paint_row(re_draw_t *d, const re_screen_t *cur, uint16_t row, ui
             continue;
         }
         move_to(&d->out, row, col);
-        if (styled && c->style != *last_style) {
+        if (styled && (c->style != *last_style || c->style == (uint8_t)RE_ST_RGB)) {
             // Reset first and set the one attribute wanted. A run of styles rather than
             // one escape per attribute is what keeps the output readable when a whole
-            // screen changes at once.
+            // screen changes at once. RGB cells always re-emit: neighbours differ.
             re_strbuf_puts(&d->out, ESC "0m");
-            if (c->style != RE_ST_NONE)
+            if (c->style == (uint8_t)RE_ST_RGB) {
+                if (c->rgb_bg)
+                    re_strbuf_appendf(&d->out, ESC "38;2;%u;%u;%u;48;2;%u;%u;%um", (unsigned)c->fr,
+                                      (unsigned)c->fg, (unsigned)c->fb, (unsigned)c->br,
+                                      (unsigned)c->b_g, (unsigned)c->bb);
+                else
+                    re_strbuf_appendf(&d->out, ESC "38;2;%u;%u;%um", (unsigned)c->fr,
+                                      (unsigned)c->fg, (unsigned)c->fb);
+            } else if (c->style != RE_ST_NONE) {
                 re_strbuf_puts(&d->out, re_tui_style_on((re_style_t)c->style));
+            }
             *last_style = c->style;
         }
         if (c->g[0])
@@ -105,6 +118,13 @@ static void absorb(re_draw_t *d, const re_screen_t *cur) {
         dst->cols = src->cols;
         dst->style = src->style;
         dst->zone = src->zone;
+        dst->fr = src->fr;
+        dst->fg = src->fg;
+        dst->fb = src->fb;
+        dst->br = src->br;
+        dst->b_g = src->b_g;
+        dst->bb = src->bb;
+        dst->rgb_bg = src->rgb_bg;
         for (size_t k = 0; k < 5; k++)
             dst->g[k] = src->g[k];
     }

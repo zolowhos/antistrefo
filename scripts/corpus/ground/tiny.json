@@ -1,0 +1,53 @@
+# tiny.json - source facts for the tiny C and C++ corpus programs.
+# Module: corpus (JSON).
+# Owns: the names and the expressions the source states. Addresses are not here.
+# Depends: accuracy.py. A symbol address is read from the binary, not stored.
+{
+  "cases": [
+    {
+      "name": "tiny_c",
+      "source": "scripts/corpus/samples/tiny.c",
+      "binaries": [
+        "scripts/corpus/out/cpp/tiny_c_gcc_O0_plain_unstripped.exe",
+        "scripts/corpus/out/cpp/tiny_c_gcc_O2_plain_unstripped.exe"
+      ],
+      "functions": [
+        {
+          "symbol": "add",
+          "name": "add",
+          "contains": ["return", "+"],
+          "absent": ["goto"]
+        },
+        {
+          "symbol": "main",
+          "name": "main",
+          "contains": ["return", "(1, 2)"],
+          "calls": ["add"],
+          "absent": ["goto"]
+        }
+      ]
+    },
+    {
+      "name": "tiny_cpp",
+      "source": "scripts/corpus/samples/tiny.cpp",
+      "binaries": [
+        "scripts/corpus/out/cpp/tiny_cpp_g++_O0_plain_unstripped.exe"
+      ],
+      "functions": [
+        {
+          "symbol": "main",
+          "name": "main",
+          "contains": ["= 1", "= 2", "return"],
+          "calls": ["Point::sum"],
+          "absent": ["goto"]
+        },
+        {
+          "symbol": "_ZNK5Point3sumEv",
+          "name": "Point::sum",
+          "contains": ["return", "+"],
+          "absent": ["goto"]
+        }
+      ]
+    }
+  ]
+}

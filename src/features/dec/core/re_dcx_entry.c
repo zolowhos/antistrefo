@@ -51,9 +51,12 @@ static unsigned last_rax_def(const dx_fn_t *x, uint32_t b, uint8_t *w) {
 // The kinds of write to rax that reach this return, searching back through blocks
 // that do not write rax themselves.
 static unsigned ret_value_kinds(dx_fn_t *x, uint32_t b, uint8_t *seen) {
-    uint32_t queue[64], nq = 0;
+    uint32_t *queue = (uint32_t *)re_arena_alloc(x->a, (x->nb + 1) * sizeof(uint32_t));
+    uint32_t nq = 0;
     unsigned kinds = 0;
     uint8_t w = 0;
+    if (!queue)
+        return 0;
     queue[nq++] = b;
     seen[b] = 1;
     for (uint32_t qi = 0; qi < nq; qi++) {
@@ -65,9 +68,9 @@ static unsigned ret_value_kinds(dx_fn_t *x, uint32_t b, uint8_t *seen) {
                 x->ret_w = w; // the widest value any return carries
             continue;
         }
-        for (uint32_t j = 0; j < x->b[v].n_pred && nq < 64; j++) {
+        for (uint32_t j = 0; j < x->b[v].n_pred; j++) {
             uint32_t p = x->b[v].pred[j];
-            if (!seen[p]) {
+            if (!seen[p] && nq <= x->nb) {
                 seen[p] = 1;
                 queue[nq++] = p;
             }
@@ -118,6 +121,60 @@ static unsigned tail_kind(const dx_fn_t *x, uint32_t b) {
     return x->b[b].target ? DX_RV_UNKNOWN : 0;
 }
 
+// True when every own write to rax that reaches a return sits in a conditional block
+// that also reads rax: a loop-header load used only to decide the branch, not a value
+// meant for the caller.
+static bool own_only_loop_hdr(dx_fn_t *x) {
+    uint8_t *seen = (uint8_t *)re_arena_calloc(x->a, x->nb + 1, 1);
+    bool any = false;
+    if (!seen)
+        return false;
+    for (uint32_t i = 0; i < x->norder; i++) {
+        uint32_t b = x->order[i], nq = 0;
+        uint32_t *queue = (uint32_t *)re_arena_alloc(x->a, (x->nb + 1) * sizeof(uint32_t));
+        if (x->b[b].term != DX_T_RET)
+            continue;
+        if (!queue)
+            return false;
+        for (uint32_t k = 0; k < x->nb; k++)
+            seen[k] = 0;
+        queue[nq++] = b;
+        seen[b] = 1;
+        for (uint32_t qi = 0; qi < nq; qi++) {
+            uint32_t v = queue[qi];
+            uint8_t w = 0;
+            unsigned k = last_rax_def(x, v, &w);
+            if (k == DX_RV_OWN) {
+                const re_ir_block_t *blk = x->b[v].ir;
+                bool uses = false;
+                any = true;
+                if (x->b[v].term != DX_T_COND || !blk)
+                    return false;
+                for (size_t o = 0; o < blk->n_ops; o++) {
+                    const re_ir_op_t *op = &blk->ops[o];
+                    for (unsigned j = 0; j < 4; j++)
+                        if (op->in[j].space == RE_SPACE_REG && op->in[j].offset == 0 &&
+                            op->in[j].size)
+                            uses = true;
+                }
+                if (!uses)
+                    return false;
+                continue;
+            }
+            if (k)
+                continue;
+            for (uint32_t j = 0; j < x->b[v].n_pred; j++) {
+                uint32_t p = x->b[v].pred[j];
+                if (!seen[p] && nq <= x->nb) {
+                    seen[p] = 1;
+                    queue[nq++] = p;
+                }
+            }
+        }
+    }
+    return any;
+}
+
 // A function returns a value when every path to a return writes rax and something says
 // the value is meant. A value the body computes itself is. One that only a callee left
 // behind is when the callers read it, or, with no caller to ask, when that callee is
@@ -140,7 +197,13 @@ void dx_facts_rets(dx_fn_t *x) {
         kinds |= ret_value_kinds(x, b, seen);
     }
     if (kinds & DX_RV_OWN) {
-        x->has_ret = true;
+        // Own writes still look like a return value until every known caller is
+        // shown to ignore rax, or the only writes are loop-header loads.
+        int u = dx_callers_read_rax(x);
+        if (u == 0 || (u < 0 && own_only_loop_hdr(x)))
+            x->has_ret = false;
+        else
+            x->has_ret = true;
         return;
     }
     if (!(kinds & (DX_RV_CALL | DX_RV_UNKNOWN))) {
@@ -211,13 +274,52 @@ static void saves(dx_fn_t *x) {
     }
 }
 
+static bool call_takes_param(const dx_fn_t *x, const re_ir_op_t *op, uint32_t gi, unsigned p) {
+    re_dc_proto_t pr;
+    const dx_sum_t *sm = op->op == RE_OP_CALL ? dx_summary(x, (uint64_t)op->const_val) : NULL;
+    if (!dx_proto_at(x, op->addr, &pr) && !sm)
+        return false;
+    return p < x->call_nargs[gi];
+}
+
+static bool op_reads_reg(const re_ir_op_t *op, unsigned r) {
+    for (unsigned i = 0; i < 4; i++) {
+        re_varnode_t v = op->in[i];
+        if (v.space == RE_SPACE_REG && v.offset == r && v.size)
+            return true;
+    }
+    return false;
+}
+
+// True when the body reads argument p for its own use, or as a known-arity call
+// argument. A register that only rides into a call of unknown arity is not a
+// parameter of this function.
+static bool param_is_real(const dx_fn_t *x, unsigned p) {
+    unsigned r = dx_arg_reg(x, p);
+    for (uint32_t b = 0; b < x->nreal; b++) {
+        uint32_t defd = 0;
+        const re_ir_block_t *blk = x->b[b].ir;
+        for (size_t k = 0; blk && k < blk->n_ops; k++) {
+            const re_ir_op_t *op = &blk->ops[k];
+            uint32_t gi = dx_op_index(x, b, k);
+            bool live = !(defd >> r & 1u);
+            bool hit = false;
+            if (live && (op->op == RE_OP_CALL || op->op == RE_OP_CALLIND))
+                hit = call_takes_param(x, op, gi, p);
+            else if (live)
+                hit = op_reads_reg(op, r);
+            if (hit)
+                return true;
+            if (op->out.space == RE_SPACE_REG && op->out.offset == r)
+                defd |= 1u << r;
+        }
+    }
+    return false;
+}
+
 void dx_facts_entry(dx_fn_t *x) {
-    uint32_t in = x->b[0].live_in;
     int32_t first = x->cc == RE_CC_SYSV ? 8 : 0x28;
     x->nparams = 0;
-    for (unsigned p = 0; p < dx_max_reg_args(x); p++)
-        if (in & (1u << dx_arg_reg(x, p)))
-            x->nparams = (uint8_t)(p + 1);
     saves(x);
     for (size_t i = 0; i < RE_VEC_LEN(&x->slots); i++) {
         const dx_slot_t *sl = RE_VEC_PTR(&x->slots, dx_slot_t, i);
@@ -229,6 +331,9 @@ void dx_facts_entry(dx_fn_t *x) {
         if (sl->home && sl->rd && sl->home > x->nparams)
             x->nparams = sl->home;
     }
+    for (unsigned p = 0; p < dx_max_reg_args(x); p++)
+        if (param_is_real(x, p) && p + 1 > x->nparams)
+            x->nparams = (uint8_t)(p + 1);
     if (x->nstk)
         x->nparams = (uint8_t)dx_max_reg_args(x);
     param_widths(x);
