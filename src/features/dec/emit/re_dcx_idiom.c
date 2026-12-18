@@ -266,6 +266,13 @@ static void as_linear(dx_em_t *e, dx_val_t *v, const dx_val_t *base, int64_t c, 
     }
     if (mixed) {
         dx_val_t b = dx_width(x, *base, w, false);
+        // A 64-bit product needs a 64-bit C operand even when a register's
+        // current machine width is wider than its C declaration.
+        if (w == 8 && cw != 1) {
+            b.s = dx_text(x->a, DX_P_UNARY, 8, "(uint64_t)%s", dx_paren(x, &b, DX_P_UNARY)).s;
+            b.prec = DX_P_UNARY;
+            b.nw = 8;
+        }
         dx_val_t t = cw == 1
                          ? b
                          : dx_text(x->a, DX_P_MUL, w,

@@ -78,6 +78,7 @@ typedef struct {
     // index forms, so an access prints as a[i] instead of *(T *)(a + i * 4)
     const char *ix; // this value is ix * ixk
     uint8_t ixk;
+    bool scaled_addr; // a scaled integer plus a literal base, not a pointer argument
     bool arr;  // this value is base + aidx * ask, the base a global or a frame slot
     bool astk; // the base is the frame address aoff, else the constant abase
     int64_t abase;

@@ -165,7 +165,7 @@ static void mark_named_ptrs(dx_fn_t *x, const char *s, uint8_t w) {
 }
 
 void dx_mark_ptr(dx_fn_t *x, const dx_val_t *a, uint8_t w) {
-    if (!a)
+    if (!a || a->ix || a->scaled_addr)
         return;
     if (a->ent)
         mark_arg_ptr(x, dx_arg_pos(x, a->ent - 1u), w);
