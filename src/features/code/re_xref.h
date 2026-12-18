@@ -60,8 +60,8 @@ void re_xref_build(re_code_t *c, const re_fscan_t *scan, const re_pe_t *pe, re_a
 
 // Same for an image: PE delegates to re_xref_build; ELF names PLT/GOT imports and
 // function symbols from re_image_t. pe may be null.
-void re_xref_build_image(re_code_t *c, const re_fscan_t *scan, const re_image_t *im,
-                         re_arena_t *a, re_xrefset_t *out);
+void re_xref_build_image(re_code_t *c, const re_fscan_t *scan, const re_image_t *im, re_arena_t *a,
+                         re_xrefset_t *out);
 
 // Number of references made from a given address.
 size_t re_xref_from_count(const re_xrefset_t *s, uint64_t va);

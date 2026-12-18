@@ -128,8 +128,20 @@ static void xrefs(re_code_t *code, re_fscan_t *scan, const re_image_t *im, re_ar
     re_xref_build_image(code, scan, im, a, xs);
 }
 
-static void emit(re_ctx_t *ctx, re_span_t img, const re_image_t *im, const re_func_t *fn,
-                 const re_stack_t *st, bool ok, re_str_t src) {
+static void write_slots(re_jw_t *w, const re_stack_t *st) {
+    uint32_t i;
+    re_jw_key(w, "stack_slots");
+    re_jw_arr(w);
+    for (i = 0; i < st->n_slots && i < RE_SLOT_MAX; i++) {
+        re_jw_obj(w);
+        re_jw_ki64(w, "disp", st->slots[i]);
+        re_jw_obj_end(w);
+    }
+    re_jw_arr_end(w);
+}
+
+static void emit(re_ctx_t *ctx, re_span_t img, re_code_t *code, const re_image_t *im,
+                 const re_func_t *fn, uint64_t at, const re_stack_t *st, bool ok, re_str_t src) {
     re_jw_t w;
     re_jw_init(&w, ctx->arena);
     re_jw_obj(&w);
@@ -139,8 +151,12 @@ static void emit(re_ctx_t *ctx, re_span_t img, const re_image_t *im, const re_fu
     re_jw_kcstr(&w, "format", re_format_name(re_format_detect(img)));
     re_jw_kcstr(&w, "arch", re_pe_machine_name(im->machine));
     re_jw_kbool(&w, "ok", ok);
+    re_jw_khex(&w, "at", at, 16);
+    re_emit_func_bounds(&w, fn);
     re_jw_khex(&w, "va", fn->va, 16);
     re_jw_ku64(&w, "size", fn->size);
+    write_slots(&w, st);
+    re_decomp_mem_ops(&w, code, fn, at, ctx->limit ? ctx->limit : 200);
     if (fn->name.n)
         re_jw_kstr(&w, "name", fn->name);
     if (st)
@@ -172,6 +188,8 @@ int re_cmd_decompile_new(re_ctx_t *ctx, const char *path, int argc, char **argv)
         return re_err_exit_code(ctx->err->code);
     re_func_scan(&code, ctx->arena, &scan);
     name_syms(&im, &scan);
+    // User renames in the .alt sidecar outrank the image's own symbol names.
+    re_prep_names(ctx, path, NULL, &code, &scan, NULL);
     fn = pick_fn(ctx, &im, &code, &scan, re_cmd_positional(argc, argv, 1));
     if (!fn) {
         re_file_close(&f);
@@ -193,7 +211,7 @@ int re_cmd_decompile_new(re_ctx_t *ctx, const char *path, int argc, char **argv)
     ok = re_decompile_ok(&d, fn);
     if (ok)
         re_decompile_func(&d, fn, &st, &text);
-    emit(ctx, f.whole, &im, fn, &st, ok, re_str(text.p ? text.p : ""));
+    emit(ctx, f.whole, &code, &im, fn, fn->va, &st, ok, re_str(text.p ? text.p : ""));
     re_file_close(&f);
     return ok ? 0 : re_err_exit_code(RE_E_MALFORMED);
 }

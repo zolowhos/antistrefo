@@ -316,9 +316,13 @@ static void step_op(ev_t *x, const re_ir_op_t *op) {
             set_dest(x, &op->out, (uint64_t)op->const_val, true);
             break;
         case RE_OP_VAR:
-        case RE_OP_FCAST:
-            set_dest(x, &op->out, v, value_of(x, &op->in[0], op, &v));
+        case RE_OP_FCAST: {
+            // The copied value has to be read before it is passed. Argument order
+            // would otherwise publish the zero that v still holds.
+            bool known = value_of(x, &op->in[0], op, &v);
+            set_dest(x, &op->out, v, known);
             break;
+        }
         case RE_OP_CMP:
             do_cmp(x, op);
             break;

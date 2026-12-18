@@ -72,8 +72,7 @@ static void nop_tls(re_ir_block_t *blk) {
         for (uint8_t i = 0; !hit && i < nu; i++)
             hit = op->in[0].space == RE_SPACE_UNIQUE && op->in[0].offset == uq[i];
         if (!hit && op->in[0].space == RE_SPACE_REG && op->in[0].offset < 16 &&
-            (regs & (1u << op->in[0].offset)) &&
-            (op->op == RE_OP_STORE || op->op == RE_OP_INTSUB))
+            (regs & (1u << op->in[0].offset)) && (op->op == RE_OP_STORE || op->op == RE_OP_INTSUB))
             hit = true;
         if (!hit)
             continue;

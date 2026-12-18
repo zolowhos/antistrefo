@@ -192,18 +192,18 @@ typedef struct {
 // A stack slot the body touches, keyed by its offset from entry rsp.
 typedef struct {
     int32_t off;
-    uint8_t w;     // widest access
-    bool rd, wr;   // read, written
-    bool taken;    // its address escapes, so it is memory and not a scalar
-    bool outarg;   // an outgoing argument a call consumes, never read here
-    bool used;     // printed at least once, so it needs a declaration
-    uint8_t save;  // register number + 1 when the prologue saves that register here
-    uint8_t home;  // parameter position + 1 when it is that parameter's home slot
+    uint8_t w;        // widest access
+    bool rd, wr;      // read, written
+    bool taken;       // its address escapes, so it is memory and not a scalar
+    bool outarg;      // an outgoing argument a call consumes, never read here
+    bool used;        // printed at least once, so it needs a declaration
+    uint8_t save;     // register number + 1 when the prologue saves that register here
+    uint8_t home;     // parameter position + 1 when it is that parameter's home slot
     uint8_t from_arg; // parameter position + 1 when a store wrote that arg here
-    uint8_t ptr;   // 0 integer, 1 void*, 2 char* (same codes as dx_var_t.ptr)
-    bool wr_other; // written with something other than the saved or homed value
-    uint8_t idx_w; // element width of an indexed access based here, 0 when none
-    bool elem;     // an element of the array that starts at abase
+    uint8_t ptr;      // 0 integer, 1 void*, 2 char* (same codes as dx_var_t.ptr)
+    bool wr_other;    // written with something other than the saved or homed value
+    uint8_t idx_w;    // element width of an indexed access based here, 0 when none
+    bool elem;        // an element of the array that starts at abase
     int32_t abase;
     uint32_t alen; // elements, on the array's own slot
 } dx_slot_t;
