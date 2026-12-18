@@ -5,6 +5,9 @@
 
 # DecBench sample-kit notes
 
+This page records historical runs. For current commands, pins, and matched
+denominators, see [Benign DecBench replay](decbench-reproducibility.md).
+
 Run: `python scripts/decbench/run_kit.py` against the published
 `decbench-evalkit-sample-set` kit, engine `new`, addresses from
 `functions.json` -> `public`. Only binaries whose header is x86-64 were kept
