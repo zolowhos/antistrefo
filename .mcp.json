@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "antistrefo": {
+      "type": "stdio",
+      "command": "antistrefo",
+      "args": ["mcp"]
+    }
+  }
+}

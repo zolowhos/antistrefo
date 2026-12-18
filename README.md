@@ -169,15 +169,41 @@ between them.
 $ antistrefo mcp
 ```
 
-Speaks MCP over stdio, one JSON object per call. Every report command is available as
-a tool, so an assistant can run the passes and read the same fields the CLI prints.
-Every argument a tool's schema advertises is honoured - `addr`, `pattern`, `symbol`,
-`regex`, `--len`, paging and the rest reach the command exactly as the CLI would pass
-them - and `--limit` stays the guard that keeps a whole-file answer from filling a
-context window. A failing tool call returns the command's own error, so "no
-disassembler for x86 in this build" reaches the caller instead of a silent empty
-answer. The full screen view and the shell prompt are not tools: they need the
-terminal stdio lives on.
+Speaks MCP over stdio, one JSON-RPC frame per line. Cursor (and other MCP clients)
+spawn that command and keep the process for tool calls. Every report command that is
+marked for MCP is available as a tool, so an assistant can run the passes and read
+the same fields the CLI prints. Every argument a tool's schema advertises is
+honoured - `addr`, `pattern`, `symbol`, `regex`, `--len`, paging and the rest reach
+the command exactly as the CLI would pass them - and `--limit` stays the guard that
+keeps a whole-file answer from filling a context window. A failing tool call returns
+the command's own error, so "no disassembler for x86 in this build" reaches the
+caller instead of a silent empty answer. The full screen view and the shell prompt
+are not tools: they need the terminal stdio lives on.
+
+To attach an agent to a **running GUI** instead of starting a fresh stdio server,
+use `antistrefo mcp --attach [<endpoint>]`. The GUI hosts a side channel
+(`tcp:127.0.0.1:<port>` or a unix socket); `--attach` only bridges stdin/stdout to
+that endpoint. Pass the endpoint explicitly, set `ANTISTREFO_MCP`, or let it read
+the path file the GUI wrote. Do not hardcode a port from another machine.
+
+### Agent-host onboarding
+
+Stdio `antistrefo mcp` is the portable entry for Cursor, Claude Code, Codex, Devin,
+Freebuff, and similar MCP hosts. Portable snippets and a multi-host skill live at
+[`.cursor/skills/antistrefo-mcp/`](.cursor/skills/antistrefo-mcp/SKILL.md)
+(see `references/hosts.md`). Checked-in project examples:
+
+| Host | Project config |
+|---|---|
+| Cursor | `.cursor/mcp.json` |
+| Claude Code | `.mcp.json` |
+| Codex | `.codex/config.toml` |
+| Devin CLI | `.devin/mcp_config.json` |
+| Freebuff | `.agents/mcp.json` |
+
+Agents can run the skill to find or fetch a release/local binary, write the matching
+entry, and smoke-check `tools/list`. You may still need to enable, trust, or approve
+the server once in the host UI.
 
 
 ## Development

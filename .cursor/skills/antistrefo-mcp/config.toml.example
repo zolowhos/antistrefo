@@ -1,0 +1,7 @@
+# Codex MCP: copy into ~/.codex/config.toml or project .codex/config.toml
+# (project file applies only when the project is trusted).
+# Prefer an absolute path if antistrefo is not on PATH.
+
+[mcp_servers.antistrefo]
+command = "antistrefo"
+args = ["mcp"]
