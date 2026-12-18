@@ -27,41 +27,61 @@ static const uint8_t kEpi[] = {
     0xC3,                         // ret
 };
 
-static void check_two_returns(void) {
+static const char *run(re_arena_t *a, const uint8_t *bytes, size_t n) {
     uint8_t img[IMG_BYTES];
-    re_arena_t a;
     re_pe_t pe;
     re_code_t code;
     re_func_t f;
     re_decomp_t d;
     re_strbuf_t out;
-    const char *src;
-    const char *p;
-    unsigned nret = 0;
     build_pe(img);
-    memcpy(img + HDRS, kEpi, sizeof(kEpi));
-    re_arena_init(&a, 1u << 20);
+    memcpy(img + HDRS, bytes, n);
     re_span_t span = {img, sizeof(img)};
-    RE_CHECK(re_pe_parse(span, &a, &pe) == RE_OK && pe.valid);
-    RE_CHECK(re_code_init(&code, span, &pe, re_disasm_find("x86-64"), &a));
+    RE_CHECK(re_pe_parse(span, a, &pe) == RE_OK && pe.valid);
+    RE_CHECK(re_code_init(&code, span, &pe, re_disasm_find("x86-64"), a));
     memset(&f, 0, sizeof(f));
     f.va = IMAGE_BASE + TEXT_RVA;
     f.rva = TEXT_RVA;
-    f.size = (uint32_t)sizeof(kEpi);
+    f.size = (uint32_t)n;
     f.flags = RE_FUNC_ENTRY | RE_FUNC_RET;
     memset(&d, 0, sizeof(d));
     d.code = &code;
-    d.arena = &a;
-    re_strbuf_init(&out, &a);
+    d.arena = a;
+    re_strbuf_init(&out, a);
     re_decompile_func(&d, &f, NULL, &out);
-    src = out.p ? out.p : "";
-    for (p = src; (p = strstr(p, "return")) != NULL; p++)
-        nret++;
-    RE_CHECK(nret >= 2);
+    return out.p ? out.p : "";
+}
+
+static void check_two_returns(void) {
+    re_arena_t a;
+    re_arena_init(&a, 4096);
+    const char *src = run(&a, kEpi, sizeof(kEpi));
+    const char *first = strstr(src, "return ");
+    RE_CHECK(first && strstr(first + 1, "return "));
+    RE_CHECK(strstr(src, "goto") == NULL);
+    RE_CHECK(strstr(src, "= 1;") && strstr(src, "= 2;"));
+    re_arena_free(&a);
+}
+
+static void check_shared_store(void) {
+    // Both arms choose a return value; the cross-jumped tail stores it first.
+    static const uint8_t bytes[] = {
+        0x85, 0xD2, 0x74, 0x07,                // test edx, edx; je other
+        0xB8, 1,    0,    0,    0, 0xEB, 0x05, // mov eax, 1; jmp shared
+        0xB8, 2,    0,    0,    0,             // other: mov eax, 2
+        0x89, 0x01, 0xC3,                      // shared: mov [rcx], eax; ret
+    };
+    re_arena_t a;
+    re_arena_init(&a, 4096);
+    const char *src = run(&a, bytes, sizeof(bytes));
+    const char *store = strstr(src, "*(uint32_t *)a1 = ");
+    RE_CHECK(store && strstr(store, "return "));
+    RE_CHECK(store && !strstr(store + 1, "*(uint32_t *)a1 = "));
     re_arena_free(&a);
 }
 
 int main(void) {
     check_two_returns();
+    check_shared_store();
     return re_test_report("dc_epilogue");
 }
