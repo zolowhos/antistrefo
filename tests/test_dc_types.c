@@ -136,11 +136,58 @@ static void check_passthrough(void) {
     re_arena_free(&a);
 }
 
+static void check_scaled_index_is_integer(void) {
+    // GCC -O2: an unsigned selector bounds an indexed load from a value table.
+    static const uint8_t bytes[] = {
+        0x83, 0xEF, 0x01,                   // sub edi, 1
+        0xB8, 0x06, 0,    0,    0,          // mov eax, 6 (default)
+        0x83, 0xFF, 0x06, 0x77, 0x0A,       // cmp edi, 6; ja done
+        0x48, 0x8D, 0x05, 0xEC, 0x0F, 0, 0, // lea rax, [rip + 0xFEC]
+        0x8B, 0x04, 0xB8, 0xC3,             // mov eax, [rax + rdi * 4]; done: ret
+    };
+    re_arena_t a;
+    re_image_t im = {.kind = RE_IMAGE_ELF64, .machine = 0x8664, .base = 0x1000};
+    re_image_sec_t text = {.va = 0x1000,
+                           .virt_n = sizeof(bytes),
+                           .raw_n = sizeof(bytes),
+                           .flags = RE_IMAGE_EXEC | RE_IMAGE_CODE | RE_IMAGE_READ};
+    re_code_t code;
+    re_strbuf_t out;
+    re_arena_init(&a, 4096);
+    im.bytes = (re_span_t){bytes, sizeof(bytes)};
+    re_vec_init(&im.sections, sizeof(text));
+    RE_VEC_PUSH(&im.sections, &a, text);
+    RE_CHECK(re_code_from_image(&code, im.bytes, &im, re_disasm_find("x86-64"), &a));
+    re_func_t fn = {.va = 0x1000, .size = sizeof(bytes), .flags = RE_FUNC_ENTRY | RE_FUNC_RET};
+    re_decomp_t d = {.code = &code, .arena = &a};
+    re_stack_t stack = {.cc = RE_CC_SYSV};
+    re_strbuf_init(&out, &a);
+    re_decompile_func(&d, &fn, &stack, &out);
+    RE_CHECK(out.p && strstr(out.p, "(uint32_t a1)\n"));
+    RE_CHECK(out.p && strstr(out.p, "return"));
+    RE_CHECK(out.p && strstr(out.p, "(uint64_t)a1 * 4 + 0x2000"));
+    re_arena_free(&a);
+}
+
+static void check_pointer_and_index(void) {
+    // mov eax, [rcx + rdx*4]; ret: the same scale must not hide a real pointer base.
+    static const uint8_t bytes[] = {0x8B, 0x04, 0x91, 0xC3};
+    re_arena_t a;
+    re_strbuf_t out;
+    re_arena_init(&a, 4096);
+    const char *src = run(&a, bytes, sizeof(bytes), &out);
+    RE_CHECK(strstr(src, "(void * a1, uint64_t a2)\n"));
+    RE_CHECK(strstr(src, "*(uint32_t *)((uintptr_t)a1 + (uint64_t)a2 * 4)"));
+    re_arena_free(&a);
+}
+
 int main(void) {
     check_ptr_param();
     check_ptr_offset();
     check_spill_var();
     check_void_ptr();
     check_passthrough();
+    check_scaled_index_is_integer();
+    check_pointer_and_index();
     return re_test_report("dc_types");
 }

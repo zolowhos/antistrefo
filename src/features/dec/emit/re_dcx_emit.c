@@ -465,12 +465,23 @@ static bool writes_rax(const dx_fn_t *x, uint32_t b) {
     return false;
 }
 
+static bool pure_epilogue(const dx_fn_t *x, uint32_t b) {
+    const dx_block_t *p = &x->b[b];
+    if (p->term != DX_T_RET || p->n_pred < 2 || RE_VEC_LEN(&p->stmts) != 1)
+        return false;
+    // A cross-jumped tail can have stores and other effects without writing
+    // rax. Move only the return, not a tail with its own emitted statements.
+    const dx_stmt_t *s = RE_VEC_PTR(&p->stmts, dx_stmt_t, 0);
+    return re_str_starts_cstr(re_str(s->s), "return ") && !writes_rax(x, b);
+}
+
 void dx_split_epilogue(dx_fn_t *x) {
+    bool changed = false;
     if (!x->has_ret)
         return;
     for (uint32_t r = 0; r < x->nreal; r++) {
         dx_block_t *R = &x->b[r];
-        bool ok = R->term == DX_T_RET && R->n_pred >= 2 && !writes_rax(x, r);
+        bool ok = pure_epilogue(x, r);
         for (uint32_t i = 0; ok && i < R->n_pred; i++) {
             uint32_t p = R->pred[i];
             ok = p < x->nreal && x->b[p].rv_out &&
@@ -489,8 +500,12 @@ void dx_split_epilogue(dx_fn_t *x) {
         }
         R->stmts.len = 0;
         R->dead = true;
+        changed = true;
     }
-    dx_link(x);
+    if (changed) {
+        dx_link(x);
+        dx_dominators(x);
+    }
 }
 
 void dx_emit_all(dx_fn_t *x) {

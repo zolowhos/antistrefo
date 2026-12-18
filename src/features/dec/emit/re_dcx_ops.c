@@ -125,6 +125,13 @@ static bool fold(uint8_t k, int64_t a, int64_t b, int64_t *r) {
     }
 }
 
+static dx_val_t byte_base(dx_fn_t *x, dx_val_t v) {
+    v.s = dx_text(x->a, DX_P_UNARY, 8, "(uintptr_t)%s", dx_paren(x, &v, DX_P_UNARY)).s;
+    v.prec = DX_P_UNARY;
+    v.nw = 8;
+    return v;
+}
+
 static dx_val_t bin_text(dx_em_t *e, const bin_t *t, dx_val_t l, dx_val_t r, uint8_t w) {
     dx_fn_t *x = e->x;
     const char *sym = t->sym;
@@ -150,6 +157,13 @@ static dx_val_t bin_text(dx_em_t *e, const bin_t *t, dx_val_t l, dx_val_t r, uin
         l = dx_text(x->a, DX_P_UNARY, 8, "(uint64_t)%s", dx_str(x, &l));
     if (r.stk)
         r = dx_text(x->a, DX_P_UNARY, 8, "(uint64_t)%s", dx_str(x, &r));
+    // Machine addresses add byte offsets without C pointer scaling or void * arithmetic.
+    if (t->op == RE_OP_INTADD && w == 8 && !l.cst && !r.cst) {
+        if (r.ix && !l.ix)
+            l = byte_base(x, l);
+        else if (l.ix && !r.ix)
+            r = byte_base(x, r);
+    }
     dx_val_t v = dx_text(x->a, t->prec, w, "%s %s %s", dx_paren(x, &l, t->prec), sym,
                          dx_paren(x, &r, (uint8_t)(t->prec + 1)));
     v.nw = maxu8(4, maxu8(l.cst ? 0 : l.nw, r.cst ? 0 : r.nw));
@@ -198,6 +212,11 @@ static void index_form(dx_em_t *e, uint8_t k, const dx_val_t *l, const dx_val_t 
         v->ix = dx_str(x, l), v->ixk = (uint8_t)r->c;
     else if (k == RE_OP_INTSHL && r->cst && !l->cst && r->c >= 1 && r->c <= 3)
         v->ix = dx_str(x, l), v->ixk = (uint8_t)(1u << r->c);
+    if (k == RE_OP_INTADD)
+        v->scaled_addr =
+            (l->cst && (r->ix || r->scaled_addr)) || (r->cst && (l->ix || l->scaled_addr));
+    else if (k == RE_OP_INTSUB && r->cst)
+        v->scaled_addr = l->ix || l->scaled_addr;
     if (k != RE_OP_INTADD)
         return;
     const dx_val_t *base = image_const(x, r) || r->stk ? r : image_const(x, l) || l->stk ? l : NULL;

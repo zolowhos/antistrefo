@@ -219,23 +219,68 @@ static void widen(uint8_t *w, uint16_t size) {
         *w = (uint8_t)size;
 }
 
-// The widths each parameter is read at before anything overwrites it.
-static void param_widths(dx_fn_t *x) {
+static uint32_t entry_kill(const dx_fn_t *x, const re_ir_op_t *op, uint32_t live) {
+    if (op->op == RE_OP_CALL || op->op == RE_OP_CALLIND) {
+        for (unsigned r = 0; r < DX_NREG; r++)
+            if (dx_volatile(x, r))
+                live &= ~(1u << r);
+    } else if (op->op != RE_OP_NOP && op->out.space == RE_SPACE_REG && op->out.offset < DX_NREG &&
+               op->out.size >= 4) {
+        live &= ~(1u << op->out.offset);
+    }
+    return live;
+}
+
+// An ABI register can still contain its incoming value if at least one path to
+// the block has not overwritten it. A loop's back edge cannot originate one.
+static void incoming_regs(const dx_fn_t *x, uint32_t *ins) {
+    uint32_t *kills = re_arena_calloc(x->a, x->nreal, sizeof(*kills));
+    if (!kills || !x->nreal)
+        return;
+    const uint32_t regs = (1u << DX_NREG) - 1u;
     for (uint32_t b = 0; b < x->nreal; b++) {
-        uint32_t defd = 0;
         const re_ir_block_t *blk = x->b[b].ir;
-        for (size_t k = 0; k < blk->n_ops; k++) {
+        uint32_t live = regs;
+        for (size_t k = 0; blk && k < blk->n_ops; k++)
+            live = entry_kill(x, &blk->ops[k], live);
+        kills[b] = ~live;
+    }
+    ins[0] = regs;
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (uint32_t i = 0; i < x->norder; i++) {
+            uint32_t b = x->order[i];
+            if (b >= x->nreal)
+                continue;
+            uint32_t live = ins[b] & ~kills[b];
+            for (uint32_t j = 0; j < dx_nsucc(x, b); j++) {
+                uint32_t s = dx_succ(x, b, j);
+                if (s >= x->nreal || (ins[s] | live) == ins[s])
+                    continue;
+                ins[s] |= live;
+                changed = true;
+            }
+        }
+    }
+}
+
+// The widths each parameter is read at before anything overwrites it.
+static void param_widths(dx_fn_t *x, const uint32_t *ins) {
+    for (uint32_t b = 0; ins && b < x->nreal; b++) {
+        const re_ir_block_t *blk = x->b[b].ir;
+        uint32_t live = ins[b];
+        for (size_t k = 0; blk && k < blk->n_ops && live; k++) {
             const re_ir_op_t *op = &blk->ops[k];
+            if (op->op == RE_OP_NOP)
+                continue;
             for (unsigned i = 0; i < 4; i++) {
                 re_varnode_t v = op->in[i];
                 int pos =
                     v.space == RE_SPACE_REG && v.offset < DX_NREG ? dx_arg_pos(x, v.offset) : -1;
-                bool live = (x->b[b].live_in >> (v.offset & 15u)) & 1u;
-                if (pos >= 0 && pos < x->nparams && live && !(defd >> v.offset & 1u))
+                if (pos >= 0 && pos < x->nparams && (live >> v.offset & 1u))
                     widen(&x->pw[pos], v.size);
             }
-            if (op->out.space == RE_SPACE_REG && op->out.offset < DX_NREG)
-                defd |= 1u << op->out.offset;
+            live = entry_kill(x, op, live);
         }
     }
     for (unsigned p = 0; p < x->nparams; p++)
@@ -294,24 +339,19 @@ static bool op_reads_reg(const re_ir_op_t *op, unsigned r) {
 // True when the body reads argument p for its own use, or as a known-arity call
 // argument. A register that only rides into a call of unknown arity is not a
 // parameter of this function.
-static bool param_is_real(const dx_fn_t *x, unsigned p) {
+static bool param_is_real(const dx_fn_t *x, const uint32_t *ins, unsigned p) {
     unsigned r = dx_arg_reg(x, p);
-    for (uint32_t b = 0; b < x->nreal; b++) {
-        uint32_t defd = 0;
+    for (uint32_t b = 0; ins && b < x->nreal; b++) {
+        uint32_t live = ins[b];
         const re_ir_block_t *blk = x->b[b].ir;
-        for (size_t k = 0; blk && k < blk->n_ops; k++) {
+        for (size_t k = 0; blk && k < blk->n_ops && (live >> r & 1u); k++) {
             const re_ir_op_t *op = &blk->ops[k];
-            uint32_t gi = dx_op_index(x, b, k);
-            bool live = !(defd >> r & 1u);
-            bool hit = false;
-            if (live && (op->op == RE_OP_CALL || op->op == RE_OP_CALLIND))
-                hit = call_takes_param(x, op, gi, p);
-            else if (live)
-                hit = op_reads_reg(op, r);
-            if (hit)
+            if (op->op != RE_OP_NOP && op_reads_reg(op, r))
                 return true;
-            if (op->out.space == RE_SPACE_REG && op->out.offset == r)
-                defd |= 1u << r;
+            if ((op->op == RE_OP_CALL || op->op == RE_OP_CALLIND) &&
+                call_takes_param(x, op, dx_op_index(x, b, k), p))
+                return true;
+            live = entry_kill(x, op, live);
         }
     }
     return false;
@@ -319,6 +359,9 @@ static bool param_is_real(const dx_fn_t *x, unsigned p) {
 
 void dx_facts_entry(dx_fn_t *x) {
     int32_t first = x->cc == RE_CC_SYSV ? 8 : 0x28;
+    uint32_t *ins = re_arena_calloc(x->a, x->nreal, sizeof(*ins));
+    if (ins)
+        incoming_regs(x, ins);
     x->nparams = 0;
     saves(x);
     for (size_t i = 0; i < RE_VEC_LEN(&x->slots); i++) {
@@ -332,9 +375,9 @@ void dx_facts_entry(dx_fn_t *x) {
             x->nparams = sl->home;
     }
     for (unsigned p = 0; p < dx_max_reg_args(x); p++)
-        if (param_is_real(x, p) && p + 1 > x->nparams)
+        if (param_is_real(x, ins, p) && p + 1 > x->nparams)
             x->nparams = (uint8_t)(p + 1);
     if (x->nstk)
         x->nparams = (uint8_t)dx_max_reg_args(x);
-    param_widths(x);
+    param_widths(x, ins);
 }
