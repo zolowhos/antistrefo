@@ -1,0 +1,6 @@
+# Project-scoped Codex MCP (trusted projects only).
+# Prefer an absolute path if antistrefo is not on PATH.
+
+[mcp_servers.antistrefo]
+command = "antistrefo"
+args = ["mcp"]

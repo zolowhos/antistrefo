@@ -186,14 +186,24 @@ use `antistrefo mcp --attach [<endpoint>]`. The GUI hosts a side channel
 that endpoint. Pass the endpoint explicitly, set `ANTISTREFO_MCP`, or let it read
 the path file the GUI wrote. Do not hardcode a port from another machine.
 
-### Cursor onboarding
+### Agent-host onboarding
 
-Project MCP config lives at `.cursor/mcp.json`. A portable stdio example ships with
-the onboarding skill at
+Stdio `antistrefo mcp` is the portable entry for Cursor, Claude Code, Codex, Devin,
+Freebuff, and similar MCP hosts. Portable snippets and a multi-host skill live at
 [`.cursor/skills/antistrefo-mcp/`](.cursor/skills/antistrefo-mcp/SKILL.md)
-(`mcp.json.example`). Agents can run that skill to find or fetch a release/local
-binary, write the MCP entry, and smoke-check `tools/list`. You may still need to
-enable or trust the server once in Cursor's MCP settings UI.
+(see `references/hosts.md`). Checked-in project examples:
+
+| Host | Project config |
+|---|---|
+| Cursor | `.cursor/mcp.json` |
+| Claude Code | `.mcp.json` |
+| Codex | `.codex/config.toml` |
+| Devin CLI | `.devin/mcp_config.json` |
+| Freebuff | `.agents/mcp.json` |
+
+Agents can run the skill to find or fetch a release/local binary, write the matching
+entry, and smoke-check `tools/list`. You may still need to enable, trust, or approve
+the server once in the host UI.
 
 
 ## Development
