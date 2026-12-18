@@ -9,8 +9,8 @@ import os
 import re
 import sys
 
-SKIP_DIRS = {".git", ".vs", "build", "out", "__pycache__", ".cache", "Tools",
-             ".freebuff", ".opencode"}  # local agent tooling, like .vs
+SKIP_DIRS = {".git", ".vs", ".cursor", "build", "out", "__pycache__", ".cache", "Tools",
+             ".freebuff", ".opencode"}  # editor and local agent tooling, like .vs
 MAX_FOLDER_FILES = 15
 MAX_FUNC_LINES = 60
 MAX_NESTING = 4

@@ -125,11 +125,11 @@ static bool name_arg_or_var(const char *s, int *apos, int32_t *voff) {
     }
     if (s[0] != 'v' || s[1] != 'a' || s[2] != 'r' || s[3] != '_')
         return false;
-    for (p = s + 4; (*p >= '0' && *p <= '9') || (*p >= 'A' && *p <= 'F') ||
-                    (*p >= 'a' && *p <= 'f');
-         p++) {
-        hex = hex * 16u + (unsigned)(*p <= '9' ? *p - '0' : *p <= 'F' ? *p - 'A' + 10
-                                                                       : *p - 'a' + 10);
+    for (p = s + 4;
+         (*p >= '0' && *p <= '9') || (*p >= 'A' && *p <= 'F') || (*p >= 'a' && *p <= 'f'); p++) {
+        hex = hex * 16u + (unsigned)(*p <= '9'   ? *p - '0'
+                                     : *p <= 'F' ? *p - 'A' + 10
+                                                 : *p - 'a' + 10);
         nd++;
     }
     if (!nd || (*p && *p != ' ' && *p != '+' && *p != '-'))

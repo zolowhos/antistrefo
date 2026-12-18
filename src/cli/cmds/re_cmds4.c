@@ -130,8 +130,8 @@ static uint8_t mem_op_size(const re_insn_t *in) {
 
 // Paginated [reg+/-disp] ops. When at is inside the function, the page starts there
 // so a large body does not truncate past the decompile site.
-static void write_mem_ops(re_jw_t *w, re_code_t *code, const re_func_t *fn, uint64_t at,
-                          size_t limit) {
+void re_decomp_mem_ops(re_jw_t *w, re_code_t *code, const re_func_t *fn, uint64_t at,
+                       size_t limit) {
     uint64_t va = fn->va;
     uint64_t focus = (at >= fn->va && at < fn->va + fn->size) ? at : fn->va;
     size_t shown = 0, total = 0;
@@ -184,7 +184,7 @@ static void write_decomp(re_ctx_t *ctx, re_span_t img, re_pe_t *pe, re_code_t *c
     re_jw_ku64(&w, "params", st->n_params);
     re_jw_ku64(&w, "locals", st->n_locals);
     write_stack_slots(&w, st);
-    write_mem_ops(&w, code, fn, at, ctx->limit ? ctx->limit : 200);
+    re_decomp_mem_ops(&w, code, fn, at, ctx->limit ? ctx->limit : 200);
     re_jw_kbool(&w, "ok", ok);
     if (fn->name.n)
         re_jw_kstr(&w, "name", fn->name);

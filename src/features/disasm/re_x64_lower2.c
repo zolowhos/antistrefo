@@ -433,7 +433,7 @@ static bool lower_leave(re_ir_func_t *f, re_arena_t *a, const re_insn_t *in) {
     re_ir_op_t o = x64_lower_mk(RE_OP_VAR);
     re_insn_t pop;
     (void)in;
-    o.out = re_ir_vn(RE_SPACE_REG, 8, 4); // rsp
+    o.out = re_ir_vn(RE_SPACE_REG, 8, 4);   // rsp
     o.in[0] = re_ir_vn(RE_SPACE_REG, 8, 5); // rbp
     if (!x64_lower_push(f, a, o))
         return false;

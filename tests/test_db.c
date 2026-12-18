@@ -114,7 +114,9 @@ static void check_decomp(re_analysis_t *live) {
     d.arena = &a;
     d.scan = &live->scan;
     re_strbuf_init(&sb, &a);
-    re_stack_analyze(d.code, f, &a, &st);
+    // The sidecar stores the deep pass, which sizes the frame from the image ABI.
+    re_stack_analyze_abi(d.code, f, &a, re_stack_abi_of(d.code->image), &st);
+    re_stack_apply_image(&st, re_code_pe(d.code));
     ok = re_decompile_ok(&d, f);
     if (ok)
         re_decompile_func(&d, f, &st, &sb);

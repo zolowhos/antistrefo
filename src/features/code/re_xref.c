@@ -360,8 +360,8 @@ static void classify_image(const xr_ctx_t *x, re_xref_t *r) {
         r->flags |= RE_XRF_OUTSIDE;
 }
 
-void re_xref_build_image(re_code_t *c, const re_fscan_t *scan, const re_image_t *im,
-                         re_arena_t *a, re_xrefset_t *out) {
+void re_xref_build_image(re_code_t *c, const re_fscan_t *scan, const re_image_t *im, re_arena_t *a,
+                         re_xrefset_t *out) {
     const re_pe_t *pe = im ? re_image_pe(im) : NULL;
     xr_ctx_t x;
     if (pe) {
