@@ -1,8 +1,8 @@
 {
-    "mcpServers": {
-        "antistrefo": {
-            "command": "C:\\Users\\xyz\\Downloads\\antistrefo-main(4)\\antistrefo-main\\build\\clang-release\\bin\\antistrefo.exe",
-            "args": ["mcp", "--attach", "tcp:127.0.0.1:52565"]
-        }
+  "mcpServers": {
+    "antistrefo": {
+      "command": "antistrefo",
+      "args": ["mcp"]
     }
+  }
 }

@@ -169,15 +169,31 @@ between them.
 $ antistrefo mcp
 ```
 
-Speaks MCP over stdio, one JSON object per call. Every report command is available as
-a tool, so an assistant can run the passes and read the same fields the CLI prints.
-Every argument a tool's schema advertises is honoured - `addr`, `pattern`, `symbol`,
-`regex`, `--len`, paging and the rest reach the command exactly as the CLI would pass
-them - and `--limit` stays the guard that keeps a whole-file answer from filling a
-context window. A failing tool call returns the command's own error, so "no
-disassembler for x86 in this build" reaches the caller instead of a silent empty
-answer. The full screen view and the shell prompt are not tools: they need the
-terminal stdio lives on.
+Speaks MCP over stdio, one JSON-RPC frame per line. Cursor (and other MCP clients)
+spawn that command and keep the process for tool calls. Every report command that is
+marked for MCP is available as a tool, so an assistant can run the passes and read
+the same fields the CLI prints. Every argument a tool's schema advertises is
+honoured - `addr`, `pattern`, `symbol`, `regex`, `--len`, paging and the rest reach
+the command exactly as the CLI would pass them - and `--limit` stays the guard that
+keeps a whole-file answer from filling a context window. A failing tool call returns
+the command's own error, so "no disassembler for x86 in this build" reaches the
+caller instead of a silent empty answer. The full screen view and the shell prompt
+are not tools: they need the terminal stdio lives on.
+
+To attach an agent to a **running GUI** instead of starting a fresh stdio server,
+use `antistrefo mcp --attach [<endpoint>]`. The GUI hosts a side channel
+(`tcp:127.0.0.1:<port>` or a unix socket); `--attach` only bridges stdin/stdout to
+that endpoint. Pass the endpoint explicitly, set `ANTISTREFO_MCP`, or let it read
+the path file the GUI wrote. Do not hardcode a port from another machine.
+
+### Cursor onboarding
+
+Project MCP config lives at `.cursor/mcp.json`. A portable stdio example ships with
+the onboarding skill at
+[`.cursor/skills/antistrefo-mcp/`](.cursor/skills/antistrefo-mcp/SKILL.md)
+(`mcp.json.example`). Agents can run that skill to find or fetch a release/local
+binary, write the MCP entry, and smoke-check `tools/list`. You may still need to
+enable or trust the server once in Cursor's MCP settings UI.
 
 
 ## Development
