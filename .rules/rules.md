@@ -139,6 +139,7 @@ on purpose; none of them may become a blanket exemption.
 | Exception | Reason |
 |---|---|
 | `CMakePresets.json` carries no banner | CMake validates the preset schema strictly and rejects unknown root keys, so no comment or metadata field is legal there. JSON has no comment syntax either. |
+| `mcp.json`, `.mcp.json` and `mcp_config.json` carry no banner | Each agent host parses its own strict JSON, which has no comment syntax. |
 | `LICENSE` carries no banner, and may hold trailing spaces | It is legal text, and prepending editorial notes to a licence is wrong. |
 | A `.py` file may put a shebang on line 1 | A shebang only works as the first line, so the banner shifts down one. The checker accounts for this. |
 | `tests/` is exempt from rules 7 and 8 | Tests exist to call libc and print. They are still held to rules 0, 1, 2, 3, 5. |

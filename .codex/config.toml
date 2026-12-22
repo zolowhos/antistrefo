@@ -1,5 +1,7 @@
-# Project-scoped Codex MCP (trusted projects only).
-# Prefer an absolute path if antistrefo is not on PATH.
+# config.toml - project-scoped Codex MCP entry for antistrefo
+# Module: config (toml).
+# Owns: the antistrefo MCP server entry Codex loads in trusted projects.
+# Depends: antistrefo on PATH. Prefer an absolute path when it is not.
 
 [mcp_servers.antistrefo]
 command = "antistrefo"
