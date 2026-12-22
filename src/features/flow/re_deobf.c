@@ -64,8 +64,9 @@ static void thunk_site(re_ir_func_t *f, re_ir_op_t *call, re_flow_stat_t *st) {
                 }
                 return;
             }
-            if (op->op == RE_OP_STORE || op->op == RE_OP_CALL || op->op == RE_OP_CALLIND ||
-                op->op == RE_OP_RETURN || op->op == RE_OP_CBRANCH)
+            if (op->op == RE_OP_STORE || op->op == RE_OP_XADD || op->op == RE_OP_CMPXCHG ||
+                op->op == RE_OP_CALL || op->op == RE_OP_CALLIND || op->op == RE_OP_RETURN ||
+                op->op == RE_OP_CBRANCH)
                 return;
         }
     }

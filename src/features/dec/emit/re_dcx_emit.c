@@ -89,7 +89,9 @@ static void flag_liveness(dx_fn_t *x, uint32_t b) {
         live |= dx_succ(x, b, i) != DX_NONE && flags_read_first(x, dx_succ(x, b, i));
     for (size_t k = blk->n_ops; k-- > 0;) {
         const re_ir_op_t *op = &blk->ops[k];
-        bool writer = op->op == RE_OP_CMP || op->out.space == RE_SPACE_FLAG;
+        // lock xadd writes flags it does not model, so a compare before it is not what
+        // a branch after it reads.
+        bool writer = op->op == RE_OP_CMP || op->op == RE_OP_XADD || op->out.space == RE_SPACE_FLAG;
         if (writer) {
             x->flive[dx_op_index(x, b, k)] = live;
             live = false;

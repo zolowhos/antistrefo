@@ -1,25 +1,31 @@
-// re_x64_lower_gap.c - string ops, cmpxchg, and explicit x87 the lowerer skips.
+// re_x64_lower_gap.c - string ops, cmpxchg, xadd, and explicit x87 the lowerer skips.
 // Module: feature (C11).
-// Owns: REP string moves, cmpxchg, and st(i) arithmetic named in the encoding.
+// Owns: REP string moves, cmpxchg, xadd, and st(i) arithmetic named in the encoding.
 // Depends: re_x64_priv.h. Called only after the existing lowerer returns false.
 //           Implicit x87 stack rotation stays unlowered. No stack-depth tracking.
 #include "features/disasm/re_x64_priv.h"
 
 #include "features/dec/re_ir.h"
 
-static bool raw_rep(const re_insn_t *in) {
+// Whether the prefixes in front of the opcode include b1 or b2. The record keeps no
+// prefix flags of its own, so they are read back off the raw encoding.
+static bool raw_prefix(const re_insn_t *in, uint8_t b1, uint8_t b2) {
     uint8_t n = in->size < sizeof(in->raw) ? in->size : (uint8_t)sizeof(in->raw);
     uint8_t i;
     for (i = 0; i < n; i++) {
         uint8_t b = in->raw[i];
-        if (b == 0xF2 || b == 0xF3)
+        if (b == b1 || b == b2)
             return true;
-        if ((b & 0xF0u) == 0x40u || b == 0x66 || b == 0x67 || b == 0xF0 || b == 0x26 || b == 0x2E ||
-            b == 0x36 || b == 0x3E || b == 0x64 || b == 0x65)
+        if ((b & 0xF0u) == 0x40u || b == 0x66 || b == 0x67 || b == 0xF0 || b == 0xF2 || b == 0xF3 ||
+            b == 0x26 || b == 0x2E || b == 0x36 || b == 0x3E || b == 0x64 || b == 0x65)
             continue;
         break;
     }
     return false;
+}
+
+static bool raw_rep(const re_insn_t *in) {
+    return raw_prefix(in, 0xF2, 0xF3);
 }
 
 static uint16_t str_w(const re_insn_t *in) {
@@ -79,15 +85,128 @@ static bool lower_string(const re_insn_t *in, re_ir_func_t *f, re_arena_t *a) {
     return x64_lower_push(f, a, o);
 }
 
-static bool lower_cmpxchg(const re_insn_t *in, re_ir_func_t *f, re_arena_t *a) {
-    unsigned op = RE_INSN_OPCODE(in);
-    uint16_t sz = op == 0xB0 ? 1u : (uint16_t)in->opsize;
-    re_ir_op_t o = x64_lower_mk(RE_OP_CMPXCHG);
-    o.in[0] = re_ir_vn(RE_SPACE_REG, sz, 0);
-    o.in[2] = re_ir_vn(RE_SPACE_REG, sz, in->reg);
-    o.in[1] = in->is_mem ? x64_lower_rm(in) : re_ir_vn(RE_SPACE_REG, sz, in->rm);
-    o.out = o.in[0];
+// The byte forms that name ah through bh (no REX) are left unlifted: the register file
+// here has no name for them, and printing the low byte of another register is wrong.
+static bool high_byte(const re_insn_t *in, uint16_t sz) {
+    return sz == 1 && !in->rex && (in->reg >= 4u || (!in->is_mem && in->rm >= 4u));
+}
+
+// A copy of a register into a fresh temporary, taken before the instruction writes it.
+static bool keep(re_ir_func_t *f, re_arena_t *a, re_varnode_t reg, re_varnode_t *out) {
+    re_ir_op_t o = x64_lower_mk(RE_OP_VAR);
+    *out = x64_lower_uniq(f, reg.size);
+    o.out = *out;
+    o.in[0] = reg;
     return x64_lower_push(f, a, o);
+}
+
+// The old value of the r/m destination of the unlocked forms, with its address kept for
+// the write back. A register destination has no address.
+static bool rm_old(const re_insn_t *in, re_ir_func_t *f, re_arena_t *a, uint16_t sz,
+                   re_varnode_t *addr, re_varnode_t *old) {
+    re_ir_op_t o = x64_lower_mk(in->is_mem ? RE_OP_LOAD : RE_OP_VAR);
+    *addr = (re_varnode_t){0};
+    if (in->is_mem && !x64_lower_addr(f, a, in, addr))
+        return false;
+    *old = x64_lower_uniq(f, sz);
+    o.out = *old;
+    o.in[0] = in->is_mem ? *addr : re_ir_vn(RE_SPACE_REG, sz, in->rm);
+    return x64_lower_push(f, a, o);
+}
+
+// The new value into the r/m destination: a store through the address, or a copy.
+static bool rm_put(const re_insn_t *in, re_ir_func_t *f, re_arena_t *a, re_varnode_t addr,
+                   re_varnode_t val) {
+    re_ir_op_t o = x64_lower_mk(in->is_mem ? RE_OP_STORE : RE_OP_VAR);
+    if (in->is_mem) {
+        o.in[0] = re_ir_vn(RE_SPACE_HEAP, val.size, 0);
+        o.in[1] = val;
+        o.in[2] = addr;
+    } else {
+        o.out = re_ir_vn(RE_SPACE_REG, val.size, in->rm);
+        o.in[0] = val;
+    }
+    return x64_lower_push(f, a, o);
+}
+
+// The locked memory form, both instructions: out := *in0, then the update, as one op
+// the emitter prints as the intrinsic rather than a load and a store that hide the
+// atomicity. cmpxchg passes the new value in in2.
+static bool locked(const re_insn_t *in, re_ir_func_t *f, re_arena_t *a, re_op_kind_t kind,
+                   re_varnode_t out, re_varnode_t in1) {
+    re_varnode_t addr;
+    re_ir_op_t o = x64_lower_mk(kind);
+    if (!x64_lower_addr(f, a, in, &addr))
+        return false;
+    o.out = out;
+    o.in[0] = addr;
+    o.in[1] = in1;
+    if (kind == RE_OP_CMPXCHG)
+        o.in[2] = re_ir_vn(RE_SPACE_REG, out.size, in->reg);
+    return x64_lower_push(f, a, o);
+}
+
+static bool is_locked(const re_insn_t *in) {
+    return in->is_mem && raw_prefix(in, 0xF0, 0xF0);
+}
+
+// cmpxchg compares the accumulator with the destination: equal, the destination takes
+// the source; not, it keeps its value. Either way the accumulator ends up holding the
+// old destination, and the flags are those of cmp accumulator, destination, which is
+// what the retry loop around it branches on. The comparand is copied first because
+// the accumulator is overwritten. Unlocked it is plain ops, with the new value picked
+// before the accumulator is written, so a source of the accumulator reads it as it was.
+static bool lower_cmpxchg(const re_insn_t *in, re_ir_func_t *f, re_arena_t *a) {
+    uint16_t sz = RE_INSN_OPCODE(in) == 0xB0 ? 1u : (uint16_t)in->opsize;
+    re_varnode_t acc = re_ir_vn(RE_SPACE_REG, sz, 0), cmp, addr, old, pick;
+    re_ir_op_t o = x64_lower_mk(RE_OP_SELECT);
+    if (high_byte(in, sz) || !keep(f, a, acc, &cmp))
+        return false;
+    if (is_locked(in))
+        return locked(in, f, a, RE_OP_CMPXCHG, acc, cmp) &&
+               x64_flags_pair(f, a, RE_SETF_CMP, cmp, acc);
+    if (!rm_old(in, f, a, sz, &addr, &old) || !x64_flags_pair(f, a, RE_SETF_CMP, cmp, old))
+        return false;
+    pick = x64_lower_uniq(f, sz);
+    o.extra = RE_CC_JE;
+    o.out = pick;
+    o.in[0] = old;
+    o.in[1] = re_ir_vn(RE_SPACE_REG, sz, in->reg);
+    if (!x64_lower_push(f, a, o))
+        return false;
+    o = x64_lower_mk(RE_OP_VAR);
+    o.out = acc;
+    o.in[0] = old;
+    return x64_lower_push(f, a, o) && rm_put(in, f, a, addr, pick);
+}
+
+// xadd. Locked on memory it is what InterlockedExchangeAdd and InterlockedIncrement
+// compile to. Otherwise the old destination goes to the source register and the sum to
+// the destination, as plain arithmetic; the source is written before the destination,
+// so xadd eax, eax doubles eax the way the processor does. The addend is copied first
+// because the source register is overwritten with the old value.
+static bool lower_xadd(const re_insn_t *in, re_ir_func_t *f, re_arena_t *a) {
+    uint16_t sz = RE_INSN_OPCODE(in) == 0xC0 ? 1u : (uint16_t)in->opsize;
+    re_varnode_t src = re_ir_vn(RE_SPACE_REG, sz, in->reg), add, addr, old, sum;
+    re_ir_op_t o = x64_lower_mk(RE_OP_INTADD);
+    if (high_byte(in, sz) || !keep(f, a, src, &add))
+        return false;
+    if (is_locked(in))
+        return locked(in, f, a, RE_OP_XADD, src, add);
+    if (!rm_old(in, f, a, sz, &addr, &old))
+        return false;
+    sum = x64_lower_uniq(f, sz);
+    o.out = sum;
+    o.in[0] = old;
+    o.in[1] = add;
+    if (!x64_lower_push(f, a, o))
+        return false;
+    o = x64_lower_mk(RE_OP_VAR);
+    o.out = src;
+    o.in[0] = old;
+    if (!x64_lower_push(f, a, o) || !rm_put(in, f, a, addr, sum))
+        return false;
+    return x64_flags_result(f, a, RE_SETF_ADD, sum);
 }
 
 static re_op_kind_t x87_kind(unsigned grp) {
@@ -163,6 +282,8 @@ bool x64_lower_gap(const re_insn_t *in, re_ir_func_t *f, re_arena_t *a) {
         return lower_string(in, f, a);
     if (map == 1 && (op == 0xB0 || op == 0xB1))
         return lower_cmpxchg(in, f, a);
+    if (map == 1 && (op == 0xC0 || op == 0xC1))
+        return lower_xadd(in, f, a);
     if (map == 0 && lower_fldz(in, f, a))
         return true;
     if (map == 0 && lower_fstp_mem(in, f, a))

@@ -204,6 +204,34 @@ static bool lower_vcmp(re_ir_func_t *f, re_arena_t *a, const re_insn_t *in) {
     return x64_flags_pair(f, a, RE_SETF_CMP, src, val);
 }
 
+// xorps, xorpd and pxor: a bitwise xor of the packed values. Under VEX the first source
+// is vvvv and the destination is only written. With both sources the same register the
+// result is zero whatever the register held, which is how a compiler clears one before
+// a struct copy, so it lowers to the constant: xmm0 = 0, not xmm0 ^ xmm0 about a value
+// nobody needed. The MMX pxor (no prefix) is eight bytes wide.
+static bool lower_vxor(re_ir_func_t *f, re_arena_t *a, const re_insn_t *in) {
+    uint16_t w = RE_INSN_OPCODE(in) == 0xEFu && in->pfx == 0 && !in->vex ? 8u : packed_w(in);
+    re_varnode_t dst = re_ir_vn(RE_SPACE_REG, w, (uint16_t)in->reg);
+    re_varnode_t src = in->vex ? re_ir_vn(RE_SPACE_REG, w, (uint16_t)in->vsrc) : dst;
+    re_varnode_t val;
+    re_ir_op_t o;
+    if (in->pfx > 1)
+        return false; // F3 and F2 0F 57 are not xor forms
+    if (!in->is_mem && src.offset == in->rm) {
+        o = x64_lower_mk(RE_OP_CONST);
+        o.out = dst;
+        o.const_val = 0;
+        return x64_lower_push(f, a, o);
+    }
+    if (!rm_value(f, a, in, w, false, &val))
+        return false;
+    o = x64_lower_mk(RE_OP_INTXOR);
+    o.out = dst;
+    o.in[0] = src;
+    o.in[1] = val;
+    return x64_lower_push(f, a, o);
+}
+
 bool x64_lower_simd(const re_insn_t *in, re_ir_func_t *f, re_arena_t *a) {
     unsigned op;
     if (!is_simd_op(in) || !x64_lower_uniq_ok(f))
@@ -224,19 +252,7 @@ bool x64_lower_simd(const re_insn_t *in, re_ir_func_t *f, re_arena_t *a) {
         return lower_vcvt(f, a, in);
     if (op == 0x2Eu || op == 0x2Fu)
         return lower_vcmp(f, a, in);
-    // pxor xmm, xmm/m128: bitwise xor of the packed values.
-    if (op == 0xEFu) {
-        uint16_t w = packed_w(in);
-        re_varnode_t dst = re_ir_vn(RE_SPACE_REG, w, (uint16_t)in->reg);
-        re_varnode_t val;
-        re_ir_op_t o;
-        if (!rm_value(f, a, in, w, false, &val))
-            return false;
-        o = x64_lower_mk(RE_OP_INTXOR);
-        o.out = dst;
-        o.in[0] = dst;
-        o.in[1] = val;
-        return x64_lower_push(f, a, o);
-    }
+    if (op == 0x57u || op == 0xEFu)
+        return lower_vxor(f, a, in);
     return false;
 }

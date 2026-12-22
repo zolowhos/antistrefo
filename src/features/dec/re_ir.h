@@ -97,8 +97,19 @@ typedef enum {
     RE_OP_FCAST,      // out := in0 converted between integer and float
     RE_OP_MEMCPY,     // memcpy(in0, in1, in2): a rep move, not a C call
     RE_OP_MEMSET,     // memset(in0, in1, in2): a rep store, not a C call
-    RE_OP_CMPXCHG,    // compare in0 with in1, write in2 into in1 when equal
-    RE_OP_NOP,        // an instruction the arch knows and nothing else does
+    // out := *in0, then *in0 := in2 when that old value equals in1, as one atomic step:
+    // lock cmpxchg, which is what InterlockedCompareExchange compiles to. Writes memory
+    // like RE_OP_XADD below; the CMP the lowering puts after it carries the flags.
+    RE_OP_CMPXCHG,
+    RE_OP_NOP, // an instruction the arch knows and nothing else does
+    // out := *in0, then *in0 += in1, as one atomic step: lock xadd, which is what
+    // InterlockedExchangeAdd compiles to. It writes memory, as STORE, CALL and CMPXCHG
+    // do. The kinds from here on are added last so the values above stay as they were.
+    RE_OP_XADD,
+    // An instruction C reaches only through a compiler intrinsic: a fence, cpuid, xgetbv.
+    // const_val names which (re_intrin_t below), in0 and in1 are its arguments, and an
+    // op with no out is a statement.
+    RE_OP_INTRIN,
 // Set in a CONST op's extra field when the constant exists only to be an operand of a
 // later op. The emitter uses it to decide between printing the value inline, which is
 // what a mov of an immediate does, and folding it away, which is what an address or
@@ -109,8 +120,26 @@ typedef enum {
 // differ only in that bit, and printing the wrong one is a silent wrong answer
 // about every negative number that passes through a byte or a word.
 #define RE_CAST_SIGNED 2u
+// Set in a STORE op's extra field for a non-temporal store (movnti, movntps, movntdq).
+// The value stored is the same, so every pass reads it as a store; the emitter prints
+// the streaming intrinsic, since the sfence that ends such a run only makes sense next
+// to the stores it orders.
+#define RE_STORE_STREAM 4u
 
 } re_op_kind_t;
+
+// The intrinsics an RE_OP_INTRIN op names in const_val. The emitter holds the spelling.
+typedef enum {
+    RE_INTRIN_LFENCE,  // _mm_lfence()
+    RE_INTRIN_SFENCE,  // _mm_sfence()
+    RE_INTRIN_MFENCE,  // _mm_mfence()
+    RE_INTRIN_CPUID,   // __cpuidex(cpu_info, in0, in1): leaf and subleaf, no out
+    RE_INTRIN_CPUINFO, // out := cpu_info[extra], one of the four slots CPUID filled
+    RE_INTRIN_XGETBV,  // out := _xgetbv(in0), edx:eax as one 64 bit value
+    RE_INTRIN_RDTSC,   // out := __rdtsc(), edx:eax as one 64 bit value
+    RE_INTRIN_PEXTRW,  // out := _mm_extract_epi16(in0, in1), word in1 of a vector
+    RE_INTRIN_COUNT
+} re_intrin_t;
 
 // What the emitter knows about the instruction whose flags a branch reads. The
 // hidden comparison a lowering emits before a flag setting operation carries one

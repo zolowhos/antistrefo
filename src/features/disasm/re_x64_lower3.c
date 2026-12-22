@@ -275,10 +275,14 @@ bool x64_lower2_map1(const re_insn_t *in, re_ir_func_t *f, re_arena_t *a) {
         return lower_btfam(f, a, in, sel, re_ir_vn(RE_SPACE_REG, x64_lower_osize(in), in->reg));
     }
     if (op == 0xBA && (in->reg & 7u) >= 4u) {
+        // 0F BA numbers bt as /4, and lower_btfam reads bt as 0. Passing the 4 through
+        // lowered every bt reg, imm as a write of ~(1 << imm) over the register, and the
+        // memory form as a store of it.
+        unsigned sel = in->reg & 7u;
         re_varnode_t idx;
         if (!x64_lower_imm(f, a, in->imm, &idx))
             return false;
-        return lower_btfam(f, a, in, in->reg & 7u, idx);
+        return lower_btfam(f, a, in, sel == 4u ? 0u : sel, idx);
     }
     if (op == 0xAF)
         return lower_imul2(f, a, in);

@@ -59,6 +59,11 @@ static void unwind_pass(walk_t *w) {
     for (size_t i = 0; i < RE_VEC_LEN(&pe->unwind) && !w->truncated; i++) {
         const re_pe_unwind_t *u = RE_VEC_PTR(&pe->unwind, re_pe_unwind_t, i);
         uint64_t start = w->code->base + u->begin;
+        uint32_t end = re_pe_unwind_fn_end(u);
+        // A chained entry that continues the previous one is the middle of that
+        // function. Starting a walk there decompiles it with no prologue.
+        if (re_pe_unwind_is_part(u))
+            continue;
         if (!re_code_in_code(w->code, start) || re_code_covered(w->code, start, 1))
             continue;
         re_func_t f;
@@ -68,8 +73,8 @@ static void unwind_pass(walk_t *w) {
         f.flags |= RE_FUNC_UNWIND;
         // The compiler knows where the function stops even when the walk stopped
         // early, so the declared end wins over the walked one.
-        if (u->end > u->begin && f.rva + f.size < u->end)
-            f.size = u->end - u->begin;
+        if (end > u->begin && f.rva + f.size < end)
+            f.size = end - u->begin;
         re_walk_keep(w, &f);
     }
 }
@@ -93,7 +98,7 @@ static void sweep(walk_t *w) {
             re_pe_unwind_t u;
             if (re_code_pe(w->code) &&
                 re_pe_unwind_covering(re_code_pe(w->code), (uint32_t)(at - w->code->base), &u) &&
-                w->code->base + u.begin != at)
+                w->code->base + re_pe_unwind_fn_begin(&u) != at)
                 continue;
             if (!re_walk_looks_like_start(w->code, at))
                 continue;
@@ -116,11 +121,11 @@ static void adopt_unwind(const re_pe_t *pe, re_vec_t *funcs) {
     for (size_t i = 0; i < RE_VEC_LEN(funcs); i++) {
         re_func_t *f = RE_VEC_PTR(funcs, re_func_t, i);
         re_pe_unwind_t u;
-        if (!re_pe_unwind_covering(pe, f->rva, &u) || u.begin != f->rva)
+        if (!re_pe_unwind_covering(pe, f->rva, &u) || u.begin != f->rva || re_pe_unwind_is_part(&u))
             continue;
         f->flags |= RE_FUNC_UNWIND;
-        if (u.end > u.begin)
-            f->size = u.end - u.begin;
+        if (re_pe_unwind_fn_end(&u) > u.begin)
+            f->size = re_pe_unwind_fn_end(&u) - u.begin;
     }
 }
 

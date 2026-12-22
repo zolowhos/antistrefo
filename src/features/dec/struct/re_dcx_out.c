@@ -82,13 +82,13 @@ static bool slot_declares(const dx_fn_t *x, const dx_slot_t *sl) {
 }
 
 // ids[i] is variable i's name and ids[nv + i] slot i's, 0 for a slot that never
-// declares. NULL when the arena is out.
+// declares; ids[nv + ns] is cpu_info, the array cpuid fills. NULL when the arena is out.
 static const uint32_t *used_build(dx_fn_t *x, const dx_st_t *s, dx_used_t *u) {
     size_t nv = RE_VEC_LEN(&x->vars), ns = RE_VEC_LEN(&x->slots);
-    uint32_t *ids = (uint32_t *)re_arena_calloc(x->a, nv + ns + 1, sizeof(uint32_t));
-    u->seen = (uint8_t *)re_arena_calloc(x->a, nv + ns + 1, 1);
+    uint32_t *ids = (uint32_t *)re_arena_calloc(x->a, nv + ns + 2, sizeof(uint32_t));
+    u->seen = (uint8_t *)re_arena_calloc(x->a, nv + ns + 2, 1);
     u->n = 0;
-    u->cap = (uint32_t)(nv + ns);
+    u->cap = (uint32_t)(nv + ns + 1);
     re_map_init(&u->ids, x->a, nv + ns);
     if (!ids || !u->seen)
         return NULL;
@@ -99,6 +99,7 @@ static const uint32_t *used_build(dx_fn_t *x, const dx_st_t *s, dx_used_t *u) {
         if (slot_declares(x, sl))
             ids[nv + i] = used_add(u, dx_slot_name(x, sl->off));
     }
+    ids[nv + ns] = used_add(u, "cpu_info");
     used_scan(u, s);
     return ids;
 }
@@ -135,6 +136,10 @@ static void declarations(dx_fn_t *x, const dx_st_t *s, re_strbuf_t *o) {
             re_strbuf_appendf(o, "    %s %s;\n", dx_type(w, false), dx_slot_name(x, sl->off));
         else
             re_strbuf_appendf(o, "    uint8_t %s[%u];\n", dx_slot_name(x, sl->off), (unsigned)w);
+        any = true;
+    }
+    if (ids[nv + RE_VEC_LEN(&x->slots)] && u.seen[ids[nv + RE_VEC_LEN(&x->slots)]]) {
+        re_strbuf_puts(o, "    int32_t cpu_info[4];\n");
         any = true;
     }
     if (any)

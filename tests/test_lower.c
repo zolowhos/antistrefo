@@ -325,7 +325,6 @@ static void check_gap(const re_disasm_t *dis, re_arena_t *a) {
     static const uint8_t kRepStos[] = {0xF3, 0xAA};
     static const uint8_t kLods[] = {0xAC};
     static const uint8_t kScas[] = {0xAE};
-    static const uint8_t kCmpx[] = {0x48, 0x0F, 0xB1, 0xD8};
     static const uint8_t kFadd[] = {0xD8, 0xC1};
     re_ir_func_t ir;
     const re_ir_op_t *o;
@@ -355,15 +354,252 @@ static void check_gap(const re_disasm_t *dis, re_arena_t *a) {
     o = find_op(&ir, RE_OP_CMP);
     RE_CHECK(o && o->in[0].offset == 0 && o->extra == RE_SETF_CMP);
     re_ir_func_init(&ir);
-    re_ir_block_begin(&ir, a, RE_LT_ADDR, 6);
-    RE_CHECK(low1(a, dis, &ir, kCmpx, sizeof(kCmpx)) > 0);
-    o = find_op(&ir, RE_OP_CMPXCHG);
-    RE_CHECK(o && o->in[0].offset == 0 && o->in[2].offset == 3 && o->in[0].size == 8);
-    re_ir_func_init(&ir);
     re_ir_block_begin(&ir, a, RE_LT_ADDR, 7);
     RE_CHECK(low1(a, dis, &ir, kFadd, sizeof(kFadd)) > 0);
     o = find_op(&ir, RE_OP_FADD);
     RE_CHECK(o && o->out.offset == 64 && o->in[1].offset == 65);
+}
+
+// How many ops of the given kind the record holds.
+static size_t count_op(const re_ir_func_t *ir, re_op_kind_t k) {
+    size_t n = 0;
+    for (size_t b = 0; b < ir->n_blocks; b++)
+        for (size_t i = 0; i < ir->blocks[b].n_ops; i++)
+            n += ir->blocks[b].ops[i].op == k;
+    return n;
+}
+
+// xorps and pxor of a register with itself is the constant zero, a different pair is an
+// xor, and under VEX the first source is vvvv: vxorps xmm0, xmm1, xmm2 reads xmm1, not
+// xmm0. Every one of these printed as __asm, or for vpxor as xmm0 ^ xmm2, before.
+static void check_vxor(const re_disasm_t *dis, re_arena_t *a) {
+    static const uint8_t kZero[] = {0x0F, 0x57, 0xC0};        // xorps xmm0, xmm0
+    static const uint8_t kPxor[] = {0x66, 0x0F, 0xEF, 0xC9};  // pxor xmm1, xmm1
+    static const uint8_t kPair[] = {0x0F, 0x57, 0xC1};        // xorps xmm0, xmm1
+    static const uint8_t kVzero[] = {0xC5, 0xF0, 0x57, 0xC1}; // vxorps xmm0, xmm1, xmm1
+    static const uint8_t kVpair[] = {0xC5, 0xF0, 0x57, 0xC2}; // vxorps xmm0, xmm1, xmm2
+    static const uint8_t kVpxor[] = {0xC5, 0xF1, 0xEF, 0xC2}; // vpxor xmm0, xmm1, xmm2
+    const uint16_t x0 = RE_X64_XMM_BASE, x1 = x0 + 1u, x2 = x0 + 2u;
+    re_ir_func_t ir;
+    const re_ir_op_t *o;
+    re_ir_func_init(&ir);
+    re_ir_block_begin(&ir, a, RE_LT_ADDR, 1);
+    RE_CHECK(low1(a, dis, &ir, kZero, sizeof(kZero)) == 1);
+    o = find_op(&ir, RE_OP_CONST);
+    RE_CHECK(o && o->out.offset == x0 && o->out.size == 16 && o->const_val == 0);
+    re_ir_func_init(&ir);
+    re_ir_block_begin(&ir, a, RE_LT_ADDR, 2);
+    RE_CHECK(low1(a, dis, &ir, kPxor, sizeof(kPxor)) == 1);
+    o = find_op(&ir, RE_OP_CONST);
+    RE_CHECK(o && o->out.offset == x1 && o->const_val == 0);
+    re_ir_func_init(&ir);
+    re_ir_block_begin(&ir, a, RE_LT_ADDR, 3);
+    RE_CHECK(low1(a, dis, &ir, kPair, sizeof(kPair)) > 0);
+    o = find_op(&ir, RE_OP_INTXOR);
+    RE_CHECK(o && o->out.offset == x0 && o->in[0].offset == x0 && o->in[1].offset == x1);
+    re_ir_func_init(&ir);
+    re_ir_block_begin(&ir, a, RE_LT_ADDR, 4);
+    RE_CHECK(low1(a, dis, &ir, kVzero, sizeof(kVzero)) == 1);
+    o = find_op(&ir, RE_OP_CONST);
+    RE_CHECK(o && o->out.offset == x0 && o->const_val == 0);
+    re_ir_func_init(&ir);
+    re_ir_block_begin(&ir, a, RE_LT_ADDR, 5);
+    RE_CHECK(low1(a, dis, &ir, kVpair, sizeof(kVpair)) > 0);
+    o = find_op(&ir, RE_OP_INTXOR);
+    RE_CHECK(o && o->out.offset == x0 && o->in[0].offset == x1 && o->in[1].offset == x2);
+    re_ir_func_init(&ir);
+    re_ir_block_begin(&ir, a, RE_LT_ADDR, 6);
+    RE_CHECK(low1(a, dis, &ir, kVpxor, sizeof(kVpxor)) > 0);
+    o = find_op(&ir, RE_OP_INTXOR);
+    RE_CHECK(o && o->out.offset == x0 && o->in[0].offset == x1 && o->in[1].offset == x2);
+}
+
+// lock xadd on memory is one atomic op that returns the old value into the source
+// register and adds a copy of the addend taken before that write. Without the lock, or
+// on registers, it is plain arithmetic that writes the source before the destination.
+static void check_xadd(const re_disasm_t *dis, re_arena_t *a) {
+    static const uint8_t kLock[] = {0xF0, 0x0F, 0xC1, 0x01};        // lock xadd [rcx], eax
+    static const uint8_t kLockQ[] = {0xF0, 0x48, 0x0F, 0xC1, 0x11}; // lock xadd [rcx], rdx
+    static const uint8_t kMem[] = {0x0F, 0xC1, 0x01};               // xadd [rcx], eax
+    static const uint8_t kReg[] = {0x0F, 0xC1, 0xC8};               // xadd eax, ecx
+    static const uint8_t kHigh[] = {0x0F, 0xC0, 0xE0};              // xadd al, ah
+    re_ir_func_t ir;
+    const re_ir_op_t *o;
+    re_ir_func_init(&ir);
+    re_ir_block_begin(&ir, a, RE_LT_ADDR, 1);
+    RE_CHECK(low1(a, dis, &ir, kLock, sizeof(kLock)) > 0);
+    o = find_op(&ir, RE_OP_XADD);
+    RE_CHECK(o && o->out.space == RE_SPACE_REG && o->out.offset == 0 && o->out.size == 4);
+    RE_CHECK(o && o->in[1].space == RE_SPACE_UNIQUE);
+    o = find_op(&ir, RE_OP_VAR);
+    RE_CHECK(o && o->in[0].offset == 0 && o->out.space == RE_SPACE_UNIQUE);
+    RE_CHECK(count_op(&ir, RE_OP_STORE) == 0 && count_op(&ir, RE_OP_LOAD) == 0);
+    re_ir_func_init(&ir);
+    re_ir_block_begin(&ir, a, RE_LT_ADDR, 2);
+    RE_CHECK(low1(a, dis, &ir, kLockQ, sizeof(kLockQ)) > 0);
+    o = find_op(&ir, RE_OP_XADD);
+    RE_CHECK(o && o->out.offset == 2 && o->out.size == 8);
+    re_ir_func_init(&ir);
+    re_ir_block_begin(&ir, a, RE_LT_ADDR, 3);
+    RE_CHECK(low1(a, dis, &ir, kMem, sizeof(kMem)) > 0);
+    RE_CHECK(count_op(&ir, RE_OP_XADD) == 0);
+    RE_CHECK(count_op(&ir, RE_OP_LOAD) == 1 && count_op(&ir, RE_OP_STORE) == 1);
+    re_ir_func_init(&ir);
+    re_ir_block_begin(&ir, a, RE_LT_ADDR, 4);
+    RE_CHECK(low1(a, dis, &ir, kReg, sizeof(kReg)) > 0);
+    RE_CHECK(count_op(&ir, RE_OP_XADD) == 0 && count_op(&ir, RE_OP_INTADD) == 1);
+    o = find_op(&ir, RE_OP_CMP);
+    RE_CHECK(o && o->extra == RE_SETF_ADD);
+    re_ir_func_init(&ir);
+    re_ir_block_begin(&ir, a, RE_LT_ADDR, 5);
+    RE_CHECK(low1(a, dis, &ir, kHigh, sizeof(kHigh)) == 0);
+}
+
+// lock cmpxchg on memory is one atomic op: the old value into the accumulator, the
+// comparand copied before that write, the new value from the source register, and then
+// the comparison the retry loop branches on. It used to be lowered without its address
+// and never printed. Unlocked or on registers it is a load, a compare and a select.
+static void check_cmpxchg(const re_disasm_t *dis, re_arena_t *a) {
+    static const uint8_t kLock[] = {0xF0, 0x0F, 0xB1, 0x11};        // lock cmpxchg [rcx], edx
+    static const uint8_t kLockQ[] = {0xF0, 0x48, 0x0F, 0xB1, 0x11}; // lock cmpxchg [rcx], rdx
+    static const uint8_t kReg[] = {0x48, 0x0F, 0xB1, 0xD8};         // cmpxchg rax, rbx
+    static const uint8_t kMem[] = {0x0F, 0xB1, 0x11};               // cmpxchg [rcx], edx
+    static const uint8_t kHigh[] = {0x0F, 0xB0, 0xE0};              // cmpxchg al, ah
+    re_ir_func_t ir;
+    const re_ir_op_t *o, *c;
+    re_ir_func_init(&ir);
+    re_ir_block_begin(&ir, a, RE_LT_ADDR, 1);
+    RE_CHECK(low1(a, dis, &ir, kLock, sizeof(kLock)) > 0);
+    o = find_op(&ir, RE_OP_CMPXCHG);
+    RE_CHECK(o && o->out.space == RE_SPACE_REG && o->out.offset == 0 && o->out.size == 4);
+    RE_CHECK(o && o->in[0].space != RE_SPACE_HEAP && o->in[0].size == 8);
+    RE_CHECK(o && o->in[1].space == RE_SPACE_UNIQUE);
+    RE_CHECK(o && o->in[2].space == RE_SPACE_REG && o->in[2].offset == 2);
+    c = find_op(&ir, RE_OP_CMP);
+    RE_CHECK(c && c->extra == RE_SETF_CMP);
+    RE_CHECK(c && c->in[1].space == RE_SPACE_REG && c->in[1].offset == 0);
+    RE_CHECK(c && o && c->in[0].space == RE_SPACE_UNIQUE && c->in[0].offset == o->in[1].offset);
+    RE_CHECK(c && o && c > o);
+    RE_CHECK(count_op(&ir, RE_OP_STORE) == 0 && count_op(&ir, RE_OP_LOAD) == 0);
+    re_ir_func_init(&ir);
+    re_ir_block_begin(&ir, a, RE_LT_ADDR, 2);
+    RE_CHECK(low1(a, dis, &ir, kLockQ, sizeof(kLockQ)) > 0);
+    o = find_op(&ir, RE_OP_CMPXCHG);
+    RE_CHECK(o && o->out.size == 8 && o->in[2].offset == 2 && o->in[2].size == 8);
+    re_ir_func_init(&ir);
+    re_ir_block_begin(&ir, a, RE_LT_ADDR, 3);
+    RE_CHECK(low1(a, dis, &ir, kReg, sizeof(kReg)) > 0);
+    RE_CHECK(count_op(&ir, RE_OP_CMPXCHG) == 0);
+    o = find_op(&ir, RE_OP_SELECT);
+    RE_CHECK(o && o->extra == RE_CC_JE && o->in[1].offset == 3 && o->in[1].size == 8);
+    c = find_op(&ir, RE_OP_CMP);
+    RE_CHECK(c && c->extra == RE_SETF_CMP);
+    re_ir_func_init(&ir);
+    re_ir_block_begin(&ir, a, RE_LT_ADDR, 4);
+    RE_CHECK(low1(a, dis, &ir, kMem, sizeof(kMem)) > 0);
+    RE_CHECK(count_op(&ir, RE_OP_CMPXCHG) == 0 && count_op(&ir, RE_OP_SELECT) == 1);
+    RE_CHECK(count_op(&ir, RE_OP_LOAD) == 1 && count_op(&ir, RE_OP_STORE) == 1);
+    re_ir_func_init(&ir);
+    re_ir_block_begin(&ir, a, RE_LT_ADDR, 5);
+    RE_CHECK(low1(a, dis, &ir, kHigh, sizeof(kHigh)) == 0);
+}
+
+// The first op of the given kind that names this intrinsic, or NULL.
+static const re_ir_op_t *find_intrin(const re_ir_func_t *ir, re_intrin_t k) {
+    for (size_t b = 0; b < ir->n_blocks; b++)
+        for (size_t i = 0; i < ir->blocks[b].n_ops; i++)
+            if (ir->blocks[b].ops[i].op == RE_OP_INTRIN && ir->blocks[b].ops[i].const_val == k)
+                return &ir->blocks[b].ops[i];
+    return NULL;
+}
+
+// Fences, cpuid, xgetbv, rdtsc and pextrw used to lower to nothing and print as __asm.
+// cpuid writes all four of eax, ebx, ecx and edx, which an unlowered cpuid left holding
+// what they held before; clflush shares the fences' opcode and is not one of them.
+static void check_sys_intrin(const re_disasm_t *dis, re_arena_t *a) {
+    static const uint8_t kL[] = {0x0F, 0xAE, 0xE8}, kM[] = {0x0F, 0xAE, 0xF0};
+    static const uint8_t kS[] = {0x0F, 0xAE, 0xF8}, kFlush[] = {0x0F, 0xAE, 0x38};
+    static const uint8_t kCpuid[] = {0x0F, 0xA2}, kXgetbv[] = {0x0F, 0x01, 0xD0};
+    static const uint8_t kRdtsc[] = {0x0F, 0x31};
+    static const uint8_t kPextrw[] = {0x66, 0x0F, 0xC5, 0xD0, 0x05}; // pextrw edx, xmm0, 5
+    static const uint16_t kSlotReg[4] = {0, 3, 1, 2};
+    re_ir_func_t ir;
+    const re_ir_op_t *o;
+    re_ir_func_init(&ir);
+    re_ir_block_begin(&ir, a, RE_LT_ADDR, 1);
+    RE_CHECK(low1(a, dis, &ir, kL, sizeof(kL)) == 1 && find_intrin(&ir, RE_INTRIN_LFENCE));
+    RE_CHECK(low1(a, dis, &ir, kM, sizeof(kM)) == 1 && find_intrin(&ir, RE_INTRIN_MFENCE));
+    RE_CHECK(low1(a, dis, &ir, kS, sizeof(kS)) == 1 && find_intrin(&ir, RE_INTRIN_SFENCE));
+    RE_CHECK(low1(a, dis, &ir, kFlush, sizeof(kFlush)) == 0);
+    re_ir_func_init(&ir);
+    re_ir_block_begin(&ir, a, RE_LT_ADDR, 2);
+    RE_CHECK(low1(a, dis, &ir, kCpuid, sizeof(kCpuid)) == 5);
+    o = find_intrin(&ir, RE_INTRIN_CPUID);
+    RE_CHECK(o && o->in[0].offset == 0 && o->in[1].offset == 1 && o->out.size == 0);
+    for (unsigned i = 0; i < 4u && ir.n_blocks && ir.blocks[0].n_ops == 5; i++) {
+        o = &ir.blocks[0].ops[1 + i];
+        RE_CHECK(o->op == RE_OP_INTRIN && o->const_val == RE_INTRIN_CPUINFO && o->extra == i);
+        RE_CHECK(o->out.space == RE_SPACE_REG && o->out.offset == kSlotReg[i]);
+    }
+    re_ir_func_init(&ir);
+    re_ir_block_begin(&ir, a, RE_LT_ADDR, 3);
+    RE_CHECK(low1(a, dis, &ir, kXgetbv, sizeof(kXgetbv)) > 0);
+    o = find_intrin(&ir, RE_INTRIN_XGETBV);
+    RE_CHECK(o && o->in[0].offset == 1 && o->out.size == 8);
+    RE_CHECK(count_op(&ir, RE_OP_CAST) == 2 && count_op(&ir, RE_OP_INTSHR) == 1);
+    re_ir_func_init(&ir);
+    re_ir_block_begin(&ir, a, RE_LT_ADDR, 4);
+    RE_CHECK(low1(a, dis, &ir, kRdtsc, sizeof(kRdtsc)) > 0 && find_intrin(&ir, RE_INTRIN_RDTSC));
+    re_ir_func_init(&ir);
+    re_ir_block_begin(&ir, a, RE_LT_ADDR, 5);
+    RE_CHECK(low1(a, dis, &ir, kPextrw, sizeof(kPextrw)) > 0);
+    o = find_intrin(&ir, RE_INTRIN_PEXTRW);
+    RE_CHECK(o && o->out.offset == 2 && o->out.size == 4 && o->in[0].offset == RE_X64_XMM_BASE);
+}
+
+// int3, the streaming stores and the absolute movs, plus bt with an immediate, which
+// 0F BA numbers /4 and which was lowered as a write of ~(1 << imm) over its operand.
+static void check_sys_mem(const re_disasm_t *dis, re_arena_t *a) {
+    static const uint8_t kInt3[] = {0xCC};
+    static const uint8_t kNtps[] = {0x0F, 0x2B, 0x41, 0xF0}; // movntps [rcx-0x10], xmm0
+    static const uint8_t kNti[] = {0x0F, 0xC3, 0x01};        // movnti [rcx], eax
+    static const uint8_t kMoffs[] = {0x48, 0xA1, 0x08, 0x00, 0x00, 0x00, 0x80, 0xF7, 0xFF, 0xFF};
+    static const uint8_t kMoffsSt[] = {0xA3, 0x00, 0x21, 0x00, 0x80, 0x01, 0x00, 0x00, 0x00};
+    static const uint8_t kBt[] = {0x0F, 0xBA, 0xE1, 0x14};    // bt ecx, 0x14
+    static const uint8_t kBtMem[] = {0x0F, 0xBA, 0x21, 0x03}; // bt dword [rcx], 3
+    re_ir_func_t ir;
+    const re_ir_op_t *o;
+    re_ir_func_init(&ir);
+    re_ir_block_begin(&ir, a, RE_LT_ADDR, 1);
+    RE_CHECK(low1(a, dis, &ir, kInt3, sizeof(kInt3)) == 1);
+    o = find_op(&ir, RE_OP_INT);
+    RE_CHECK(o && o->const_val == 3);
+    re_ir_func_init(&ir);
+    re_ir_block_begin(&ir, a, RE_LT_ADDR, 2);
+    RE_CHECK(low1(a, dis, &ir, kNtps, sizeof(kNtps)) > 0);
+    o = find_op(&ir, RE_OP_STORE);
+    RE_CHECK(o && o->extra == RE_STORE_STREAM && o->in[0].size == 16);
+    RE_CHECK(o && o->in[1].offset == RE_X64_XMM_BASE);
+    RE_CHECK(low1(a, dis, &ir, kNti, sizeof(kNti)) > 0);
+    RE_CHECK(count_op(&ir, RE_OP_STORE) == 2);
+    re_ir_func_init(&ir);
+    re_ir_block_begin(&ir, a, RE_LT_ADDR, 3);
+    RE_CHECK(low1(a, dis, &ir, kMoffs, sizeof(kMoffs)) > 0);
+    o = find_op(&ir, RE_OP_LOAD);
+    RE_CHECK(o && o->out.space == RE_SPACE_REG && o->out.offset == 0 && o->out.size == 8);
+    o = find_op(&ir, RE_OP_CONST);
+    RE_CHECK(o && (uint64_t)o->const_val == 0xFFFFF78000000008ull);
+    RE_CHECK(low1(a, dis, &ir, kMoffsSt, sizeof(kMoffsSt)) > 0);
+    o = find_op(&ir, RE_OP_STORE);
+    RE_CHECK(o && o->in[1].offset == 0 && o->in[1].size == 4 && o->extra == 0);
+    re_ir_func_init(&ir);
+    re_ir_block_begin(&ir, a, RE_LT_ADDR, 4);
+    RE_CHECK(low1(a, dis, &ir, kBt, sizeof(kBt)) > 0);
+    RE_CHECK(count_op(&ir, RE_OP_BITNOT) == 0 && count_op(&ir, RE_OP_INTSHL) == 0);
+    o = find_op(&ir, RE_OP_VAR);
+    RE_CHECK(!o || o->out.space != RE_SPACE_REG);
+    RE_CHECK(low1(a, dis, &ir, kBtMem, sizeof(kBtMem)) > 0);
+    RE_CHECK(count_op(&ir, RE_OP_STORE) == 0);
 }
 
 static void check_x87_const(const re_disasm_t *dis, re_arena_t *a) {
@@ -400,6 +636,11 @@ int main(void) {
     check_misc(dis, &a);
     check_bits_and_vec(dis, &a);
     check_gap(dis, &a);
+    check_vxor(dis, &a);
+    check_xadd(dis, &a);
+    check_cmpxchg(dis, &a);
+    check_sys_intrin(dis, &a);
+    check_sys_mem(dis, &a);
     check_x87_const(dis, &a);
     re_arena_free(&a);
     return re_test_report("lower");

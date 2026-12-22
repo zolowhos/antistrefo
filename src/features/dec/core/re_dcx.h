@@ -87,6 +87,11 @@ typedef struct {
     const char *aidx;
     uint8_t ask;
     const struct dx_ann *ann; // what the value is known to compute, for idioms; may be NULL
+    // The same value in 32-bit C when s had to widen an operand to 64 bits: exact for a
+    // read of 32 bits or less, and used only while s is still the text lo_of names.
+    const char *lo;
+    const char *lo_of;
+    uint8_t lo_prec;
 } dx_val_t;
 
 // What a value is known to compute beyond its text: a step of a division by a magic
@@ -396,6 +401,11 @@ void dx_flush_mem(dx_em_t *e);
 void dx_flush_mem_but(dx_em_t *e, unsigned keep);
 dx_val_t dx_materialize(dx_em_t *e, dx_val_t v);
 dx_val_t dx_width(dx_fn_t *x, dx_val_t v, uint8_t w, bool sgn);
+// The width C computes v at: a text's nw, and for a constant the int it prints as
+// unless its value needs 64 bits.
+uint8_t dx_c_width(dx_fn_t *x, const dx_val_t *v);
+// v as a 64-bit C operand, for an operator whose result has bits v's own C type drops.
+dx_val_t dx_wide(dx_fn_t *x, dx_val_t v);
 void dx_emit_op(dx_em_t *e, const re_ir_op_t *op);
 dx_val_t dx_mix(dx_em_t *e, dx_val_t v, const dx_val_t *p, const dx_val_t *q);
 dx_val_t dx_get_any(dx_em_t *e, re_varnode_t v, uint8_t w, bool sgn);

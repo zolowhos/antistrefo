@@ -56,11 +56,34 @@ typedef struct {
 // where it ends. On x64 every function that can throw or unwind has one, which makes
 // this the closest thing a PE has to a function list. It is not complete - a leaf
 // function that needs no frame has no entry - so it is evidence, not the truth.
+//
+// A chained entry (UNW_FLAG_CHAININFO) is not a function of its own. MSVC splits one
+// function into several entries when it saves registers late, and the later ones chain
+// back to the first. Most of them run on straight from where the previous one ended;
+// taking each as a function cut the real one in half and decompiled the second half
+// with no prologue, its registers and flags read before they were ever written.
 typedef struct {
     uint32_t begin; // rva
     uint32_t end;   // rva, exclusive
     uint32_t unwind;
+    uint32_t root;     // begin of the function this entry continues, 0 when it starts one
+    uint32_t span_end; // on a function's own entry, the end of its chained run, else 0
 } re_pe_unwind_t;
+
+// True when the entry continues the function at root rather than starting one.
+static inline bool re_pe_unwind_is_part(const re_pe_unwind_t *u) {
+    return u->root != 0 && u->root != u->begin;
+}
+
+// Where the function this entry belongs to begins.
+static inline uint32_t re_pe_unwind_fn_begin(const re_pe_unwind_t *u) {
+    return re_pe_unwind_is_part(u) ? u->root : u->begin;
+}
+
+// Where the function that begins at this entry ends, its chained run included.
+static inline uint32_t re_pe_unwind_fn_end(const re_pe_unwind_t *u) {
+    return u->span_end > u->end ? u->span_end : u->end;
+}
 
 typedef struct {
     bool valid;

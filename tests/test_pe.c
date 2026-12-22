@@ -149,6 +149,80 @@ static void check_unwind_bounds_function(re_code_t *code, const re_fscan_t *scan
         RE_CHECK(filter->va >= f->va + f->size);
 }
 
+// The fixture with its second unwind entry rewritten as a chained one, the way MSVC
+// writes a function whose later part saves more registers: UNWIND_INFO version 1 with
+// UNW_FLAG_CHAININFO and no codes, followed by the RUNTIME_FUNCTION it continues. The
+// header sits in the eight free bytes after the table (0xB0 to 0xC7), so its parent
+// record runs on into the RTTI, which this image is not used for. Only the parent's
+// begin and unwind fields are read, and the unwind field lands on the zero high half
+// of a type_info pointer: a parent that is not chained itself. When loop is set that
+// field points back at the header, which is what a forged table does to hang a parser
+// that follows the chain without a bound.
+static void build_chained(uint8_t *img, bool loop) {
+    uint8_t *ed = img + HDRS + sizeof(kCode);
+    build_pe(img);
+    put32(ed + 0xB0 + 8, EDATA_RVA + 0xC8); // the second function's entry: chained
+    ed[0xC8] = (uint8_t)((4u << 3) | 1u);   // version 1, UNW_FLAG_CHAININFO
+    ed[0xCA] = 0;                           // no unwind codes
+    put32(ed + 0xCC, TEXT_RVA);             // the parent's begin
+    if (loop)
+        put32(ed + 0xD4, EDATA_RVA + 0xC8); // the parent's unwind, back to this one
+}
+
+// A chained entry that runs on from its function is that function's second half. Taken
+// as a function of its own, the first half ended in a jump out and the second half was
+// decompiled with no prologue, reading registers and flags nobody had written.
+static void check_chained_merges(void) {
+    uint8_t img[IMG_BYTES];
+    re_arena_t a;
+    re_pe_t pe;
+    re_code_t code;
+    re_fscan_t scan;
+    re_pe_unwind_t u;
+    re_arena_init(&a, 65536);
+    build_chained(img, false);
+    re_pe_parse(re_span(img, sizeof(img)), &a, &pe);
+    RE_CHECK(re_pe_unwind_covering(&pe, CODE_FN1_END, &u));
+    RE_CHECK(re_pe_unwind_is_part(&u));
+    RE_CHECK_EQ_HEX(re_pe_unwind_fn_begin(&u), TEXT_RVA);
+    RE_CHECK(re_pe_unwind_covering(&pe, TEXT_RVA, &u));
+    RE_CHECK(!re_pe_unwind_is_part(&u));
+    RE_CHECK_EQ_HEX(re_pe_unwind_fn_end(&u), CODE_FN2_END);
+    if (re_code_init(&code, re_span(img, sizeof(img)), &pe, re_disasm_find("x86-64"), &a)) {
+        long i;
+        re_func_scan(&code, &a, &scan);
+        i = re_func_index_of(&scan, code.base + TEXT_RVA);
+        RE_CHECK(i >= 0);
+        if (i >= 0) {
+            RE_CHECK_EQ_HEX(re_func_at(&scan, (size_t)i)->va, code.base + TEXT_RVA);
+            RE_CHECK_EQ_HEX(re_func_at(&scan, (size_t)i)->size, CODE_FN2_END - TEXT_RVA);
+        }
+        for (size_t k = 0; k < RE_VEC_LEN(&scan.funcs); k++) {
+            uint64_t va = re_func_at(&scan, k)->va;
+            RE_CHECK(va <= code.base + TEXT_RVA || va >= code.base + CODE_FN2_END);
+        }
+    }
+    re_arena_free(&a);
+}
+
+// A chain that loops is refused rather than followed forever, and the entry it sits
+// on stays a function of its own, exactly as it was before chains were read at all.
+static void check_chained_loop(void) {
+    uint8_t img[IMG_BYTES];
+    re_arena_t a;
+    re_pe_t pe;
+    re_pe_unwind_t u;
+    re_arena_init(&a, 65536);
+    build_chained(img, true);
+    re_pe_parse(re_span(img, sizeof(img)), &a, &pe);
+    RE_CHECK(pe.valid);
+    RE_CHECK(re_pe_unwind_covering(&pe, CODE_FN1_END, &u));
+    RE_CHECK(!re_pe_unwind_is_part(&u));
+    RE_CHECK(re_pe_unwind_covering(&pe, TEXT_RVA, &u));
+    RE_CHECK_EQ_HEX(re_pe_unwind_fn_end(&u), CODE_FN1_END);
+    re_arena_free(&a);
+}
+
 // The byte test that finds prologue shaped code cannot tell a "sub rsp, 0x20" at a
 // real entry from one three bytes into a function body. The exception table can,
 // because the compiler wrote down where the function actually ends. So the second
@@ -371,6 +445,8 @@ int main(void) {
     check_export_kinds(&pe);
     check_one_flag_is_enough();
     check_unwind(&pe);
+    check_chained_merges();
+    check_chained_loop();
     {
         // The scanner must agree with the table, which means it needs the code layer.
         re_arena_t a2;

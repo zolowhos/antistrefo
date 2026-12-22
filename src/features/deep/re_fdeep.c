@@ -58,14 +58,15 @@ size_t re_fdeep_pdata(walk_t *w) {
             continue; // a refused entry does not become the order reference either
         }
         prev = u;
-        if (re_code_covered(w->code, start, 1))
+        // The middle of the function before it, not a function of its own.
+        if (re_pe_unwind_is_part(u) || re_code_covered(w->code, start, 1))
             continue;
         re_walk_func(w, start, &f);
         if (f.n_insns == 0)
             continue;
         f.flags |= RE_FUNC_UNWIND;
-        if (f.rva + f.size < u->end)
-            f.size = u->end - u->begin;
+        if (f.rva + f.size < re_pe_unwind_fn_end(u))
+            f.size = re_pe_unwind_fn_end(u) - u->begin;
         if (re_walk_keep(w, &f))
             walked++;
     }

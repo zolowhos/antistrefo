@@ -297,6 +297,66 @@ static int unwind_cmp(const void *l, const void *r) {
     return a < b ? -1 : (a > b ? 1 : 0);
 }
 
+#define RE_PE_AMD64 0x8664u
+#define RE_PE_UNW_CHAININFO 0x4u
+#define RE_PE_CHAIN_DEPTH 32u // a chain longer than this is a loop in a forged table
+
+// The entry a chained one continues. A chained UNWIND_INFO carries its parent's
+// RUNTIME_FUNCTION after the code array, which is padded to an even count. An
+// unwind field with the low bit set (RUNTIME_FUNCTION_INDIRECT) names the parent
+// entry directly instead. False when the entry is not chained or cannot be read.
+static bool chain_parent(const re_pe_t *pe, uint32_t unwind, uint32_t *begin, uint32_t *next) {
+    uint64_t off = 0;
+    uint8_t vf = 0, n = 0;
+    if (unwind & 1u)
+        return re_pe_rva2off(pe, unwind & ~1u, &off) && rd32(pe->img, off, begin) &&
+               rd32(pe->img, off + 8u, next);
+    if (!re_pe_rva2off(pe, unwind, &off) || !re_rd8(pe->img, off, &vf) ||
+        !re_rd8(pe->img, off + 2u, &n))
+        return false;
+    if (!((vf >> 3) & RE_PE_UNW_CHAININFO))
+        return false;
+    off += 4u + (((uint64_t)n + 1u) & ~(uint64_t)1u) * 2u;
+    return rd32(pe->img, off, begin) && rd32(pe->img, off + 8u, next);
+}
+
+// The begin of the function a chained entry belongs to: its chain followed back to
+// the first entry that is not chained. 0 for an entry that is not chained, and for a
+// chain that loops, so a forged table cannot hold the parse.
+static uint32_t chain_root(const re_pe_t *pe, uint32_t unwind) {
+    uint32_t root = 0;
+    for (uint32_t d = 0; d < RE_PE_CHAIN_DEPTH; d++) {
+        uint32_t begin = 0, next = 0;
+        if (!chain_parent(pe, unwind, &begin, &next))
+            return root;
+        root = begin;
+        unwind = next;
+    }
+    return 0;
+}
+
+// Fold each chained entry that runs on from the function it continues into that
+// function: the entry names the function as root, and the function's own entry
+// records where the whole run ends. A chained entry anywhere else, such as a cold
+// block placed after unrelated code, is left as it was, because a function here is
+// one contiguous range and claiming the bytes between would swallow other functions.
+static void link_chains(re_pe_t *pe) {
+    size_t n = RE_VEC_LEN(&pe->unwind), head = 0;
+    if (pe->machine != RE_PE_AMD64)
+        return;
+    for (size_t i = 1; i < n; i++) {
+        re_pe_unwind_t *u = RE_VEC_PTR(&pe->unwind, re_pe_unwind_t, i);
+        re_pe_unwind_t *h = RE_VEC_PTR(&pe->unwind, re_pe_unwind_t, head);
+        uint32_t root = chain_root(pe, u->unwind);
+        if (root && root == h->begin && u->begin == re_pe_unwind_fn_end(h)) {
+            u->root = root;
+            h->span_end = u->end;
+            continue;
+        }
+        head = i;
+    }
+}
+
 // The exception directory, which on x64 is a flat array of RUNTIME_FUNCTION records:
 // a begin, an exclusive end, and a pointer to the unwind data. The compiler writes
 // one per function that can throw, so this is a function list the author of the code
@@ -315,6 +375,7 @@ static re_err_code_t parse_unwind(re_span_t img, re_pe_t *pe, re_arena_t *a) {
         n = RE_PE_UNWIND_LIMIT;
     for (uint32_t i = 0; i < n; i++) {
         re_pe_unwind_t u;
+        memset(&u, 0, sizeof(u));
         if (!rd32(img, off + (uint64_t)i * 12u, &u.begin) ||
             !rd32(img, off + (uint64_t)i * 12u + 4u, &u.end) ||
             !rd32(img, off + (uint64_t)i * 12u + 8u, &u.unwind))
@@ -326,6 +387,7 @@ static re_err_code_t parse_unwind(re_span_t img, re_pe_t *pe, re_arena_t *a) {
     }
     if (RE_VEC_LEN(&pe->unwind) > 1)
         qsort(pe->unwind.base, RE_VEC_LEN(&pe->unwind), sizeof(re_pe_unwind_t), unwind_cmp);
+    link_chains(pe);
     return RE_OK;
 }
 

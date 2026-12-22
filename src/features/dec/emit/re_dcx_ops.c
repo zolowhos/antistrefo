@@ -132,6 +132,55 @@ static dx_val_t byte_base(dx_fn_t *x, dx_val_t v) {
     return v;
 }
 
+static dx_val_t join(dx_fn_t *x, const dx_val_t *l, const char *sym, const dx_val_t *r,
+                     uint8_t prec, uint8_t w) {
+    return dx_text(x->a, prec, w, "%s %s %s", dx_paren(x, l, prec), sym,
+                   dx_paren(x, r, (uint8_t)(prec + 1)));
+}
+
+// The bits a C operand can hold: a constant's own, a text's whole C width, and 64 for
+// what can be negative, which only a 64-bit operand converts the way the machine does.
+static unsigned cbits(dx_fn_t *x, const dx_val_t *v) {
+    unsigned n = 1;
+    if (!v->cst)
+        return v->sg ? 64u : 8u * dx_c_width(x, v);
+    uint8_t w = v->w ? v->w : 8;
+    int64_t sv = dx_sext(v->c, w);
+    uint64_t u = w >= 8 ? (uint64_t)v->c : (uint64_t)v->c & ((1ull << (8u * w)) - 1u);
+    if (sv < 0 && sv > -0x10000)
+        return 64u; // printed as a negative int
+    while (n < 64 && (u >> n) != 0)
+        n++;
+    return n;
+}
+
+// Whether C gets the machine's 64-bit result of k without a 64-bit operand. Operands
+// under 32 bits promote to int, and an int result converts to 64 bits exactly, sign
+// extension included, while the true result fits in it. A 32-bit operand makes the
+// arithmetic unsigned 32-bit, which drops the carry, the borrow and the high half.
+static bool c_exact(dx_fn_t *x, uint8_t k, const dx_val_t *l, const dx_val_t *r) {
+    unsigned bl = cbits(x, l), br = k == RE_OP_INTSHL ? 1u : cbits(x, r);
+    unsigned top = bl > br ? bl : br;
+    if (top > 31)
+        return false;
+    switch (k) {
+        case RE_OP_INTADD:
+            return top + 1 <= 31;
+        case RE_OP_INTSUB:
+            return true;
+        case RE_OP_INTMUL:
+            return bl + br <= 31;
+        case RE_OP_INTSHL:
+            return r->cst && r->c >= 0 && r->c < 31 && bl + (unsigned)r->c <= 31;
+        default:
+            return false;
+    }
+}
+
+static bool carries(uint8_t k) {
+    return k == RE_OP_INTADD || k == RE_OP_INTSUB || k == RE_OP_INTMUL || k == RE_OP_INTSHL;
+}
+
 static dx_val_t bin_text(dx_em_t *e, const bin_t *t, dx_val_t l, dx_val_t r, uint8_t w) {
     dx_fn_t *x = e->x;
     const char *sym = t->sym;
@@ -164,8 +213,24 @@ static dx_val_t bin_text(dx_em_t *e, const bin_t *t, dx_val_t l, dx_val_t r, uin
         else if (l.ix && !r.ix)
             r = byte_base(x, r);
     }
-    dx_val_t v = dx_text(x->a, t->prec, w, "%s %s %s", dx_paren(x, &l, t->prec), sym,
-                         dx_paren(x, &r, (uint8_t)(t->prec + 1)));
+    dx_val_t v = join(x, &l, sym, &r, t->prec, w);
+    // Two 32-bit operands compute in 32 bits in C, all 64 on the machine: the carry of a
+    // sum, the borrow of a difference, the high half of a product and the bits a left
+    // shift moves up would be lost. One 64-bit operand makes C compute at 64.
+    // The 32-bit text is kept for narrow reads, except a shift by 32 or more, which is
+    // undefined in 32-bit C where the machine's low half is 0.
+    if (w == 8 && carries(t->op) && dx_c_width(x, &l) < 8 &&
+        (t->op == RE_OP_INTSHL || dx_c_width(x, &r) < 8) && !c_exact(x, t->op, &l, &r)) {
+        const char *lo = v.s;
+        bool lo_ok = t->op != RE_OP_INTSHL || (r.cst && r.c >= 0 && r.c < 32);
+        if (l.cst && t->op != RE_OP_INTSHL)
+            r = dx_wide(x, r);
+        else
+            l = dx_wide(x, l);
+        v = join(x, &l, sym, &r, t->prec, w);
+        if (lo_ok)
+            v.lo = lo, v.lo_of = v.s, v.lo_prec = t->prec;
+    }
     v.nw = maxu8(4, maxu8(l.cst ? 0 : l.nw, r.cst ? 0 : r.nw));
     if (v.nw > 8)
         v.nw = 8;
@@ -320,6 +385,13 @@ static void op_bin(dx_em_t *e, const re_ir_op_t *op, const bin_t *t) {
     mark_float_out(e, op, t->op);
 }
 
+static dx_val_t unary_text(dx_em_t *e, const char *pre, const dx_val_t *l, uint8_t w) {
+    dx_val_t v = dx_text(e->x->a, DX_P_UNARY, w, "%s%s", pre,
+                         pre[0] == '-' ? neg_operand(e, l) : dx_paren(e->x, l, DX_P_UNARY));
+    v.nw = maxu8(4, l->nw);
+    return v;
+}
+
 static void op_unary(dx_em_t *e, const re_ir_op_t *op, const char *pre) {
     uint8_t w = (uint8_t)op->out.size;
     dx_val_t l = dx_get_any(e, op->in[0], w, false);
@@ -327,15 +399,20 @@ static void op_unary(dx_em_t *e, const re_ir_op_t *op, const char *pre) {
         dx_def_any(e, op->out, dx_cst(pre[0] == '-' ? -l.c : ~l.c, w));
         return;
     }
+    const char *lo = NULL;
+    if (w == 8 && cbits(e->x, &l) > 31) {
+        lo = unary_text(e, pre, &l, w).s; // ~x and -x in 32-bit C drop the high half
+        l = dx_wide(e->x, l);
+    }
     if (pre[0] == '-' && l.s && l.s[0] == '-' && l.s[1] != '0' && l.prec == DX_P_UNARY) {
         dx_val_t v = l; // -(-x) is x: the operand text follows the inner minus
         v.s++;
         dx_def_any(e, op->out, v);
         return;
     }
-    dx_val_t v = dx_text(e->x->a, DX_P_UNARY, w, "%s%s", pre,
-                         pre[0] == '-' ? neg_operand(e, &l) : dx_paren(e->x, &l, DX_P_UNARY));
-    v.nw = maxu8(4, l.nw);
+    dx_val_t v = unary_text(e, pre, &l, w);
+    if (lo)
+        v.lo = lo, v.lo_of = v.s, v.lo_prec = DX_P_UNARY;
     dx_def_any(e, op->out, dx_mix(e, v, &l, NULL));
 }
 
@@ -344,6 +421,15 @@ static void op_cast(dx_em_t *e, const re_ir_op_t *op) {
     bool sgn = (op->extra & RE_CAST_SIGNED) != 0;
     dx_val_t l = dx_get_any(e, op->in[0], iw, sgn);
     dx_val_t v = l;
+    if (op->op == RE_OP_CAST && !l.cst && w < iw && iw <= 8) {
+        // A narrowing (eax from the edx:eax of rdtsc): the text itself has to compute
+        // the narrow value. Readers trust nw, so leaving the wide text with nw at the
+        // input width printed a later read of all of rax as the untruncated value.
+        v = dx_mix(e, dx_width(e->x, l, w, false), &l, NULL);
+        v.w = v.nw = w;
+        dx_def_any(e, op->out, v);
+        return;
+    }
     if (sgn && !l.cst && w > iw) {
         v = dx_text(e->x->a, DX_P_UNARY, w, "(%s)%s", dx_type(w, true), dx_str(e->x, &l));
         v.sg = true;
@@ -449,6 +535,88 @@ static void op_select(dx_em_t *e, const re_ir_op_t *op) {
     dx_def_any(e, op->out, v);
 }
 
+// lock xadd and lock cmpxchg, printed as the intrinsics they compile from:
+// _InterlockedExchangeAdd(p, n) and _InterlockedCompareExchange(p, new, comparand), each
+// returning the old value. The write is a side effect, so like a call the result is
+// never dropped or repeated, and pending reads of memory are written out before it.
+// The flags xadd leaves are not modelled, so a branch on them prints the raw flag
+// rather than a comparison that came before; cmpxchg's come from the CMP after it.
+static void op_atomic(dx_em_t *e, const re_ir_op_t *op) {
+    static const char *const kName[2][4] = {
+        {"_InterlockedExchangeAdd8", "_InterlockedExchangeAdd16", "_InterlockedExchangeAdd",
+         "_InterlockedExchangeAdd64"},
+        {"_InterlockedCompareExchange8", "_InterlockedCompareExchange16",
+         "_InterlockedCompareExchange", "_InterlockedCompareExchange64"}};
+    dx_fn_t *x = e->x;
+    bool cx = op->op == RE_OP_CMPXCHG;
+    uint8_t w = (uint8_t)op->out.size;
+    const char *fn = kName[cx][w == 1 ? 0 : w == 2 ? 1 : w == 8 ? 3 : 2], *ptr, *args;
+    dx_flush_mem(e);
+    dx_val_t p = dx_read(e, op->in[0], 8, false);
+    dx_val_t n = dx_get_any(e, op->in[cx ? 2 : 1], w, false);
+    dx_val_t c = cx ? dx_get_any(e, op->in[1], w, false) : dx_cst(0, w);
+    args = dx_at_width(x, &n, w, false);
+    if (cx)
+        args = dx_text(x->a, DX_P_PRIMARY, w, "%s, %s", args, dx_at_width(x, &c, w, false)).s;
+    if (p.cst)
+        ptr = dx_text(x->a, DX_P_UNARY, 8, "&%s", dx_global_name(x, (uint64_t)p.c, w, true)).s;
+    else {
+        dx_mark_ptr(x, &p, w);
+        ptr = dx_text(x->a, DX_P_UNARY, 8, "(volatile %s *)%s", dx_type(w, true),
+                      dx_paren(x, &p, DX_P_UNARY))
+                  .s;
+    }
+    dx_val_t v = dx_text(x->a, DX_P_PRIMARY, w, "%s(%s, %s)", fn, ptr, args);
+    v = dx_mix(e, v, &p, &n);
+    v.deps |= c.deps;
+    v.fx = v.mem = true;
+    v.sg = true;
+    e->fl.ok = false;
+    dx_def_any(e, op->out, v);
+}
+
+// RE_OP_INTRIN. A fence and cpuid are statements, ordered after every pending read of
+// memory, as a call is. cpu_info[i] and a word pulled out of a vector read storage that
+// a later statement overwrites (the next cpuid, the next write of the vector), so they
+// are marked as memory reads, which makes such a write print them into variables
+// first. xgetbv and rdtsc are side effects: read once, never repeated or dropped.
+static void op_intrin(dx_em_t *e, const re_ir_op_t *op) {
+    static const char *const kName[RE_INTRIN_COUNT] = {
+        "_mm_lfence", "_mm_sfence", "_mm_mfence", "__cpuidex",
+        "cpu_info",   "_xgetbv",    "__rdtsc",    "_mm_extract_epi16"};
+    dx_fn_t *x = e->x;
+    unsigned k = (unsigned)op->const_val;
+    bool stmt = op->out.space != RE_SPACE_REG && op->out.space != RE_SPACE_UNIQUE;
+    dx_val_t a0 = dx_cst(0, 4), a1 = dx_cst(0, 4), v;
+    if (k >= RE_INTRIN_COUNT)
+        return;
+    if (stmt)
+        dx_flush_mem(e);
+    if (op->in[0].size)
+        a0 = dx_get_any(e, op->in[0], (uint8_t)op->in[0].size, false);
+    if (op->in[1].size)
+        a1 = dx_get_any(e, op->in[1], (uint8_t)op->in[1].size, false);
+    if (k == RE_INTRIN_CPUID)
+        dx_stmt(e, "__cpuidex(cpu_info, %s, %s);", dx_str(x, &a0), dx_str(x, &a1));
+    else if (stmt)
+        dx_stmt(e, "%s();", kName[k]);
+    if (stmt)
+        return;
+    if (k == RE_INTRIN_CPUINFO)
+        v = dx_text(x->a, DX_P_PRIMARY, 4, "cpu_info[%u]", (unsigned)op->extra);
+    else if (op->in[1].size)
+        v = dx_text(x->a, DX_P_PRIMARY, (uint8_t)op->out.size, "%s(%s, %s)", kName[k],
+                    dx_str(x, &a0), dx_str(x, &a1));
+    else if (op->in[0].size)
+        v = dx_text(x->a, DX_P_PRIMARY, (uint8_t)op->out.size, "%s(%s)", kName[k], dx_str(x, &a0));
+    else
+        v = dx_text(x->a, DX_P_PRIMARY, (uint8_t)op->out.size, "%s()", kName[k]);
+    v = dx_mix(e, v, &a0, &a1);
+    v.mem = true;
+    v.fx = k == RE_INTRIN_XGETBV || k == RE_INTRIN_RDTSC;
+    dx_def_any(e, op->out, v);
+}
+
 // The ops with a handler of their own; false sends the op to the arithmetic tables.
 static bool op_named(dx_em_t *e, const re_ir_op_t *op) {
     switch (op->op) {
@@ -490,6 +658,13 @@ static bool op_named(dx_em_t *e, const re_ir_op_t *op) {
             return true;
         case RE_OP_RETURN:
             dx_emit_return(e, op);
+            return true;
+        case RE_OP_XADD:
+        case RE_OP_CMPXCHG:
+            op_atomic(e, op);
+            return true;
+        case RE_OP_INTRIN:
+            op_intrin(e, op);
             return true;
         default:
             return false;

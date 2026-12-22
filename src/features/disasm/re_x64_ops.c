@@ -256,12 +256,14 @@ static bool x64_vt_decode(void *ctx, uint64_t addr, re_span_t code, re_insn_t *o
         out->reg = (uint8_t)(vb + (mm ? (in.reg & 7u) : in.vr));
         if (!in.is_mem)
             out->rm = (uint8_t)(vb + (mm ? (in.rm & 7u) : in.vm));
+        out->vsrc = in.vex ? (uint8_t)(vb + in.vv) : 0u;
         // For a SIMD instruction the operand size is the width of the register. It is not
         // read as a general purpose size anywhere: these instructions do not move one.
         out->opsize = mm ? 8u : (uint8_t)vl;
     } else {
         out->reg = in.reg;
         out->rm = in.rm;
+        out->vsrc = 0u;
     }
     out->base = in.base;
     out->index = in.index;

@@ -157,6 +157,27 @@ static bool store_slot(dx_em_t *e, int32_t off, uint8_t w, dx_val_t val) {
     return true;
 }
 
+// A non-temporal store (RE_STORE_STREAM), printed as the streaming intrinsic for its
+// width. The address is the one a plain store through the same operand would name.
+static void stream_store(dx_em_t *e, dx_val_t *a, const dx_val_t *val, uint8_t w) {
+    dx_fn_t *x = e->x;
+    const char *fn = w == 4    ? "_mm_stream_si32"
+                     : w == 8  ? "_mm_stream_si64"
+                     : w == 32 ? "_mm256_stream_si256"
+                               : "_mm_stream_si128";
+    const char *ty = w == 4 ? "int" : w == 8 ? "long long" : w == 32 ? "__m256i" : "__m128i";
+    const char *lv = indexed(e, a, w), *p;
+    if (lv)
+        p = dx_text(x->a, DX_P_UNARY, 8, "&%s", lv).s;
+    else if (a->cst)
+        p = dx_text(x->a, DX_P_UNARY, 8, "&%s", dx_global_name(x, (uint64_t)a->c, w, true)).s;
+    else {
+        dx_mark_ptr(x, a, w);
+        p = dx_text(x->a, DX_P_UNARY, 8, "(%s *)%s", ty, dx_paren(x, a, DX_P_UNARY)).s;
+    }
+    dx_stmt(e, "%s(%s, %s);", fn, p, dx_at_width(x, val, w, false));
+}
+
 void dx_op_store(dx_em_t *e, const re_ir_op_t *op) {
     dx_fn_t *x = e->x;
     uint8_t w = (uint8_t)op->in[0].size;
@@ -166,7 +187,9 @@ void dx_op_store(dx_em_t *e, const re_ir_op_t *op) {
         return;
     dx_val_t a = dx_read(e, op->in[2], 8, false);
     dx_flush_mem(e);
-    if (op->in[2].space == RE_SPACE_IOP) {
+    if ((op->extra & RE_STORE_STREAM) && op->in[2].space != RE_SPACE_IOP)
+        stream_store(e, &a, &val, w);
+    else if (op->in[2].space == RE_SPACE_IOP) {
         bool fs = iop_seg(x, op->in[2]) == 0x64u;
         dx_stmt(e, "__write%s%s(0x%X, %s);", fs ? "fs" : "gs",
                 w == 8   ? "qword"

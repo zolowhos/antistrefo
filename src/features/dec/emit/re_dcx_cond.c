@@ -73,6 +73,13 @@ static dx_cond_t cmp_cond(dx_fn_t *x, dx_val_t l, dx_val_t r, unsigned cc, uint8
         return rel(x, l, r, kOp[cc], w, true);
     if (cc == RE_CC_JS || cc == RE_CC_JNS) {
         dx_val_t lw = dx_width(x, l, w, false), rw = dx_width(x, r, w, false);
+        if (w == 8 && dx_c_width(x, &lw) < 8 && dx_c_width(x, &rw) < 8) {
+            // A 32-bit difference never has bit 63 set: the sign needs it at 64.
+            if (lw.cst)
+                rw = dx_wide(x, rw);
+            else
+                lw = dx_wide(x, lw);
+        }
         dx_val_t d = dx_text(x->a, DX_P_ADD, w, "%s - %s", dx_paren(x, &lw, DX_P_ADD),
                              dx_paren(x, &rw, DX_P_MUL));
         d.nw = 8;

@@ -196,6 +196,24 @@ static uint64_t mask_of(uint16_t bits) {
     return bits >= 64u ? ~0ull : ((1ull << bits) - 1u);
 }
 
+// lock xadd and lock cmpxchg: out := the old value at in0, then the update. The update
+// is written only when every input is known, the rule a store follows. The inputs are
+// all read before out is set, since out may be the register cmpxchg takes its new value
+// from.
+static void do_atomic(ev_t *x, const re_ir_op_t *op) {
+    uint64_t addr = 0, old = 0, b = 0, c = 0, m = mask_of((uint16_t)(8u * op->out.size));
+    bool ok = value_of(x, &op->in[0], op, &addr) && read_mem(x, addr, &old, op->out.size);
+    bool kb = value_of(x, &op->in[1], op, &b);
+    bool kc = op->op == RE_OP_CMPXCHG && value_of(x, &op->in[2], op, &c);
+    set_dest(x, &op->out, old, ok);
+    if (!ok || !kb)
+        return;
+    if (op->op == RE_OP_XADD)
+        write_mem(x, addr, (old + b) & m, op->out.size);
+    else if (kc && ((old ^ b) & m) == 0)
+        write_mem(x, addr, c, op->out.size);
+}
+
 static void flag_set(ev_t *x, unsigned f, bool bit) {
     if (f >= RE_FLAG_COUNT)
         return;
@@ -331,6 +349,10 @@ static void step_op(ev_t *x, const re_ir_op_t *op) {
             break;
         case RE_OP_STORE:
             do_store(x, op);
+            break;
+        case RE_OP_XADD:
+        case RE_OP_CMPXCHG:
+            do_atomic(x, op);
             break;
         case RE_OP_INTADD:
         case RE_OP_INTSUB:

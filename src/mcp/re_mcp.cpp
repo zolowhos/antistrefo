@@ -55,16 +55,86 @@ struct Server {
     re_mcp_write_fn write;
 };
 
+// The request id, kept as the JSON text the reply echoes. JSON-RPC lets an id be a
+// string or a number and the reply must carry the same one. Reading it as a double
+// answered "abc" with 0 and a large integer with a different integer, so a client
+// that matches replies by id waited forever or took another request's answer.
+struct Id {
+    const char *p;
+    size_t n;
+};
+
+constexpr Id kNullId = {"null", 4};
+
+Id id_of(re_arena_t *a, const re_jr_t *v) {
+    if (v && v->kind == RE_JR_NUM && v->raw.n)
+        return Id{v->raw.p, v->raw.n};
+    if (v && v->kind == RE_JR_STR) {
+        re_strbuf_t b;
+        re_strbuf_init(&b, a);
+        re_jr_escape(&b, v->str);
+        if (b.p)
+            return Id{b.p, b.len};
+    }
+    return kNullId;
+}
+
+void put_id(re_strbuf_t *b, Id id) {
+    re_strbuf_puts(b, "{\"jsonrpc\":\"2.0\",\"id\":");
+    re_strbuf_append(b, id.p, id.n);
+}
+
+// Whether the captured output is exactly one JSON object, so it can go into the frame
+// as structuredContent without being parsed (the reader stops at 64 items, and a
+// function list has thousands). A partial write, two objects, or plain text would
+// otherwise reach the client as a frame it cannot parse.
+bool one_object(const re_strbuf_t *s) {
+    int depth = 0;
+    bool in_str = false, esc = false, closed = false;
+    if (!s->p || !s->len || s->p[0] != '{')
+        return false;
+    for (size_t i = 0; i < s->len; i++) {
+        unsigned char c = (unsigned char)s->p[i];
+        if (in_str) {
+            if (c < 0x20u)
+                return false; // a raw control byte is not legal inside a string
+            if (esc)
+                esc = false;
+            else if (c == '\\')
+                esc = true;
+            else if (c == '"')
+                in_str = false;
+            continue;
+        }
+        if (closed && c != ' ' && c != '\n' && c != '\r' && c != '\t')
+            return false;
+        if (c == '"')
+            in_str = true;
+        else if (c == '{' || c == '[')
+            depth++;
+        else if ((c == '}' || c == ']') && --depth == 0)
+            closed = true;
+    }
+    return closed && !in_str;
+}
+
+// A line break between tokens is legal JSON and still ends a newline delimited frame
+// early. In a valid object one can only sit between tokens, so it becomes a space.
+void one_line(re_strbuf_t *s) {
+    for (size_t i = 0; i < s->len; i++)
+        if (s->p[i] == '\n' || s->p[i] == '\r')
+            s->p[i] = ' ';
+}
+
 void write_frame(Server *srv, const char *json, size_t n) {
     if (srv && srv->write)
         srv->write(srv->wctx, json, n);
 }
 
-void send_error(Server *srv, re_arena_t *a, double id, int code, const char *msg) {
+void send_error(Server *srv, re_arena_t *a, Id id, int code, const char *msg) {
     re_strbuf_t b;
     re_strbuf_init(&b, a);
-    re_strbuf_puts(&b, "{\"jsonrpc\":\"2.0\",\"id\":");
-    re_strbuf_appendf(&b, "%lld", (long long)id);
+    put_id(&b, id);
     re_strbuf_puts(&b, ",\"error\":{\"code\":");
     re_strbuf_appendf(&b, "%d", code);
     re_strbuf_puts(&b, ",\"message\":");
@@ -73,45 +143,50 @@ void send_error(Server *srv, re_arena_t *a, double id, int code, const char *msg
     write_frame(srv, b.p ? b.p : "{}", b.len);
 }
 
-void send_result(Server *srv, re_arena_t *a, double id, re_strbuf_t *result) {
+void send_result(Server *srv, re_arena_t *a, Id id, re_strbuf_t *result) {
     re_strbuf_t b;
     re_strbuf_init(&b, a);
-    re_strbuf_puts(&b, "{\"jsonrpc\":\"2.0\",\"id\":");
-    re_strbuf_appendf(&b, "%lld", (long long)id);
+    put_id(&b, id);
     re_strbuf_puts(&b, ",\"result\":");
     re_strbuf_append(&b, result->p ? result->p : "", result->len);
     re_strbuf_puts(&b, "}");
     write_frame(srv, b.p ? b.p : "{}", b.len);
 }
 
-void send_tool_result(Server *srv, re_arena_t *a, double id, re_strbuf_t *structured,
-                      bool is_error) {
+void send_tool_result(Server *srv, re_arena_t *a, Id id, re_strbuf_t *structured, bool is_error) {
     re_strbuf_t b;
-    re_str_t prose = re_str(structured->p ? structured->p : "");
+    re_str_t prose = re_strn(structured->p ? structured->p : "", structured->len);
+    bool whole = one_object(structured);
     // Prefer object.text as the human-readable content when present.
-    {
+    if (whole) {
         re_jr_t root;
-        if (structured->p && structured->len &&
-            re_jr_parse(a, structured->p, structured->len, &root) && root.kind == RE_JR_OBJ) {
+        one_line(structured);
+        if (re_jr_parse(a, structured->p, structured->len, &root) && root.kind == RE_JR_OBJ) {
             re_str_t t = re_jr_str(re_jr_get(&root, "text"), "");
             if (t.n)
                 prose = t;
         }
     }
     re_strbuf_init(&b, a);
-    re_strbuf_puts(&b, "{\"jsonrpc\":\"2.0\",\"id\":");
-    re_strbuf_appendf(&b, "%lld", (long long)id);
+    put_id(&b, id);
     re_strbuf_puts(&b, ",\"result\":{\"content\":[{\"type\":\"text\",\"text\":");
     re_jr_escape(&b, prose);
     re_strbuf_puts(&b, "}],\"structuredContent\":");
-    re_strbuf_append(&b, structured->p ? structured->p : "{}", structured->len);
+    if (whole) {
+        re_strbuf_append(&b, structured->p, structured->len);
+    } else {
+        // Not one object: send what the command printed as text, still a valid frame.
+        re_strbuf_puts(&b, "{\"text\":");
+        re_jr_escape(&b, prose);
+        re_strbuf_putc(&b, '}');
+    }
     if (is_error)
         re_strbuf_puts(&b, ",\"isError\":true");
     re_strbuf_puts(&b, "}}");
     write_frame(srv, b.p ? b.p : "{}", b.len);
 }
 
-void handle_initialize(Server *srv, re_arena_t *a, double id) {
+void handle_initialize(Server *srv, re_arena_t *a, Id id) {
     re_strbuf_t b;
     re_strbuf_init(&b, a);
     re_strbuf_puts(&b, "{\"protocolVersion\":\"");
@@ -127,7 +202,7 @@ void handle_initialize(Server *srv, re_arena_t *a, double id) {
     send_result(srv, a, id, &b);
 }
 
-static void handle_tools_call(Server *s, re_arena_t *a, double id, const re_jr_t *params) {
+static void handle_tools_call(Server *s, re_arena_t *a, Id id, const re_jr_t *params) {
     re_str_t name = re_jr_str(re_jr_get(params, "name"), "");
     const re_jr_t *args = re_jr_get(params, "arguments");
     const re_cmd_t *cmd = re_cmd_find(name.p ? name.p : "");
@@ -185,7 +260,7 @@ static const re_jr_t *params_of(const re_jr_t *req) {
     return p ? p : req;
 }
 
-static void handle_tools_list(Server *srv, re_arena_t *a, double id) {
+static void handle_tools_list(Server *srv, re_arena_t *a, Id id) {
     re_strbuf_t b;
     size_t n = 0;
     const re_cmd_t *table = re_cmd_table(&n);
@@ -214,15 +289,19 @@ static void serve_frame(Server *srv, const char *line, size_t n) {
     re_jr_t root;
     re_arena_init(&req, 0);
     if (!re_jr_parse(&req, line, n, &root) || root.kind != RE_JR_OBJ) {
-        send_error(srv, &req, 0, kErrParse, "malformed request");
+        // The id of a request that did not parse is unknown, and JSON-RPC says null.
+        // Answering 0 instead matched the first request of most clients.
+        send_error(srv, &req, kNullId, kErrParse, "malformed request");
         re_arena_free(&req);
         return;
     }
-    double id = 0.0;
     const re_jr_t *idv = re_jr_get(&root, "id");
-    bool is_notification = idv == nullptr;
-    if (idv)
-        id = (double)re_jr_i64(idv, 0);
+    // A notification has no id and is never answered, whatever its method.
+    if (!idv) {
+        re_arena_free(&req);
+        return;
+    }
+    Id id = id_of(&req, idv);
     re_str_t method = re_jr_str(re_jr_get(&root, "method"), "");
     if (re_str_eq_cstr(method, "initialize"))
         handle_initialize(srv, &req, id);
@@ -236,7 +315,7 @@ static void serve_frame(Server *srv, const char *line, size_t n) {
         re_strbuf_putc(&empty, '{');
         re_strbuf_putc(&empty, '}');
         send_result(srv, &req, id, &empty);
-    } else if (!is_notification) {
+    } else {
         send_error(srv, &req, id, kErrNoMethod, "method not implemented");
     }
     re_arena_free(&req);
@@ -271,16 +350,25 @@ static int serve_loop(void *rctx, re_mcp_read_fn rf, void *wctx, re_mcp_write_fn
     line.reserve(4096);
     char buf[4096];
     size_t got;
+    // An oversized frame is refused once and the rest of it, up to its newline, is
+    // dropped. Clearing the buffer and carrying on parsed the remainder as a second
+    // request, which answered one bad frame with two errors.
+    bool dropping = false;
     while ((got = rf(rctx, buf, sizeof(buf))) > 0) {
         for (size_t i = 0; i < got; i++) {
             if (buf[i] != '\n') {
+                if (dropping)
+                    continue;
                 line.push_back(buf[i]);
                 if (line.size() > (size_t)kFrameMax) {
-                    send_error(&srv, &srv.arena, 0, kErrInvalid, "frame too large");
+                    send_error(&srv, &srv.arena, kNullId, kErrInvalid, "frame too large");
+                    re_arena_reset(&srv.arena);
                     line.clear();
+                    dropping = true;
                 }
                 continue;
             }
+            dropping = false;
             if (line.empty())
                 continue;
             serve_frame(&srv, line.data(), line.size());

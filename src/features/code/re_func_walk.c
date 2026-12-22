@@ -157,9 +157,9 @@ static uint64_t declared_end(walk_t *w, uint64_t start) {
         return elf_end(w->code, start);
     if (!re_pe_unwind_covering(re_code_pe(w->code), (uint32_t)(start - w->code->base), &u))
         return 0;
-    if (w->code->base + u.begin != start || u.end <= u.begin)
+    if (w->code->base + u.begin != start || u.end <= u.begin || re_pe_unwind_is_part(&u))
         return 0;
-    return w->code->base + u.end;
+    return w->code->base + re_pe_unwind_fn_end(&u);
 }
 
 // Skip over bytes that do not decode. They are data the compiler left inside a
@@ -209,7 +209,8 @@ static bool other_unwind(const walk_t *w, const re_func_t *f, uint64_t target) {
     uint32_t rva = (uint32_t)(target - w->code->base);
     if (!re_code_pe(w->code))
         return false;
-    return re_pe_unwind_covering(re_code_pe(w->code), rva, &u) && w->code->base + u.begin != f->va;
+    return re_pe_unwind_covering(re_code_pe(w->code), rva, &u) &&
+           w->code->base + re_pe_unwind_fn_begin(&u) != f->va;
 }
 
 static void take_edge(walk_t *w, const re_insn_t *in, re_func_t *f) {

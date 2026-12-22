@@ -61,6 +61,10 @@ typedef struct {
     uint8_t mod;
     uint8_t reg; // ModRM reg field, already extended by REX.R
     uint8_t rm;  // ModRM rm field, already extended by REX.B
+    // The first source of a three operand VEX or EVEX vector form (VEX.vvvv), numbered
+    // the way reg is. vpxor xmm0, xmm1, xmm2 reads xmm1 and xmm2 and only writes xmm0,
+    // so reading reg as a source there computes the wrong value. 0 when there is none.
+    uint8_t vsrc;
     uint8_t base;
     uint8_t index;
     uint8_t scale;

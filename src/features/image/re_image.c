@@ -92,10 +92,11 @@ static bool fill_bounds(re_image_t *im, re_arena_t *a, const re_pe_t *pe) {
     for (size_t i = 0; i < RE_VEC_LEN(&pe->unwind); i++) {
         const re_pe_unwind_t *u = RE_VEC_PTR(&pe->unwind, re_pe_unwind_t, i);
         re_image_bound_t b;
-        if (u->end <= u->begin)
+        // A chained continuation is inside its function's bound, not a new one.
+        if (u->end <= u->begin || re_pe_unwind_is_part(u))
             continue;
         b.va = pe->image_base + u->begin;
-        b.end = pe->image_base + u->end;
+        b.end = pe->image_base + re_pe_unwind_fn_end(u);
         if (!RE_VEC_PUSH(&im->bounds, a, b))
             return false;
     }

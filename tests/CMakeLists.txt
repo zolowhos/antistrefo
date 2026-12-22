@@ -171,6 +171,14 @@ add_test(NAME mcp_tools_list
         -DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/mcp_tools_list.jsonl
         -P ${CMAKE_CURRENT_SOURCE_DIR}/run_mcp_tools_list.cmake)
 
+# Every reply carries its request's own id: strings and large integers echoed exactly,
+# null on a parse error, nothing for a notification, one error per oversized frame.
+add_test(NAME mcp_framing
+    COMMAND ${CMAKE_COMMAND}
+        -DANTISTREFO=$<TARGET_FILE:antistrefo>
+        -DWORK=${CMAKE_CURRENT_BINARY_DIR}
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/run_mcp_framing.cmake)
+
 # ida-mcp tool result shapes (open/list/execute_query/reference/save/close).
 add_test(NAME mcp_ida_shapes
     COMMAND ${CMAKE_COMMAND}
@@ -357,6 +365,36 @@ if(MSVC)
     target_compile_definitions(re_test_dc_caps PRIVATE _CRT_SECURE_NO_WARNINGS)
 endif()
 add_test(NAME dc_caps COMMAND re_test_dc_caps)
+
+# lock xadd and lock cmpxchg as the interlocked intrinsics, xorps x,x as a zero.
+add_executable(re_test_dc_atomic test_dc_atomic.c)
+target_link_libraries(re_test_dc_atomic PRIVATE re_core re_utils re_flags)
+if(MSVC)
+    set_property(TARGET re_test_dc_atomic
+        PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    target_compile_definitions(re_test_dc_atomic PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+add_test(NAME dc_atomic COMMAND re_test_dc_atomic)
+
+# Fences, cpuid, xgetbv, rdtsc, pextrw, streaming stores and absolute movs, not __asm.
+add_executable(re_test_dc_intrin test_dc_intrin.c)
+target_link_libraries(re_test_dc_intrin PRIVATE re_core re_utils re_flags)
+if(MSVC)
+    set_property(TARGET re_test_dc_intrin
+        PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    target_compile_definitions(re_test_dc_intrin PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+add_test(NAME dc_intrin COMMAND re_test_dc_intrin)
+
+# 64-bit arithmetic on 32-bit values: the cast that makes C compute all 64 bits.
+add_executable(re_test_dc_wide test_dc_wide.c)
+target_link_libraries(re_test_dc_wide PRIVATE re_core re_utils re_flags)
+if(MSVC)
+    set_property(TARGET re_test_dc_wide
+        PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    target_compile_definitions(re_test_dc_wide PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+add_test(NAME dc_wide COMMAND re_test_dc_wide)
 
 # The flow suite is separate because a transform that silently changed control
 # flow, or folded a value the machine never held, still prints plausible C.

@@ -70,7 +70,7 @@ static bool run_at(re_arena_t *a, const uint8_t *img, size_t n, uint64_t va, re_
     if (!re_code_from_image(&code, re_span(img, n), &im, re_disasm_find("x86-64"), a))
         return false;
     fn.va = va;
-    fn.size = 32;
+    fn.size = 64; // every body here ends in a ret before this
     return re_ireval_run(&code, &fn, a, ev);
 }
 
@@ -163,6 +163,51 @@ static void check_store(re_arena_t *a) {
 #endif
 }
 
+// lock xadd and lock cmpxchg write memory. *slot = 5, xadd 3 makes it 8 and eax 5, a
+// cmpxchg expecting 8 swaps in 9, and one expecting 7 fails, leaving 9 and loading it
+// into eax with ZF clear. An op the evaluator skipped leaves a different end state.
+static void check_atomic(re_arena_t *a) {
+    static const uint8_t kTail[] = {
+        0xC7, 0x01, 0x05, 0x00, 0x00, 0x00, // mov dword [rcx], 5
+        0xB8, 0x03, 0x00, 0x00, 0x00,       // mov eax, 3
+        0xF0, 0x0F, 0xC1, 0x01,             // lock xadd [rcx], eax
+        0xBA, 0x09, 0x00, 0x00, 0x00,       // mov edx, 9
+        0xB8, 0x08, 0x00, 0x00, 0x00,       // mov eax, 8
+        0xF0, 0x0F, 0xB1, 0x11,             // lock cmpxchg [rcx], edx
+        0xB8, 0x07, 0x00, 0x00, 0x00,       // mov eax, 7
+        0xBA, 0x0B, 0x00, 0x00, 0x00,       // mov edx, 11
+        0xF0, 0x0F, 0xB1, 0x11,             // lock cmpxchg [rcx], edx
+        0xC3,                               // ret
+    };
+    uint8_t img[256];
+    uint8_t slot[8];
+    uint8_t k[10 + sizeof(kTail)];
+    re_ireval_t ev;
+    memset(slot, 0, sizeof(slot));
+    k[0] = 0x48; // mov rcx, slot
+    k[1] = 0xB9;
+    w64(k + 2, (uint64_t)slot);
+    memcpy(k + 10, kTail, sizeof(kTail));
+    elf_hdr(img, sizeof(img), 0x400080);
+    memcpy(img + 128, k, sizeof(k));
+    RE_CHECK(run_at(a, img, sizeof(img), 0x400080, &ev));
+    RE_CHECK(ev.n_writes == 1u && ev.wsize[0] == 4u);
+    RE_CHECK_EQ_U(ev.wval[0], 9u);
+    RE_CHECK_EQ_U(ev.regs[0], 9u); // the ret clears known[0], as in the other checks
+    RE_CHECK(ev.flag_known[RE_FLAG_ZF] && ev.flags[RE_FLAG_ZF] == 0u);
+#if defined(RE_HAVE_NATIVE)
+    {
+        uint32_t got = 0;
+        uint64_t fl = 0;
+        uint64_t rax = native_rax(k, sizeof(k), &fl);
+        memcpy(&got, slot, 4);
+        RE_CHECK_EQ_U(got, ev.wval[0]);
+        RE_CHECK_EQ_U(rax, ev.regs[0]);
+        RE_CHECK_EQ_U((fl >> 6) & 1u, ev.flags[RE_FLAG_ZF]);
+    }
+#endif
+}
+
 static void check_xmm(re_arena_t *a) {
     uint8_t img[256];
     static const uint8_t k[] = {0xB8, 0x42, 0x00, 0x00, 0x00, 0x66, 0x0F, 0x6E, 0xC0, 0xC3};
@@ -183,6 +228,7 @@ int main(void) {
     check_carry(&a);
     check_store(&a);
     check_xmm(&a);
+    check_atomic(&a);
     re_arena_free(&a);
     return re_test_report("ireval");
 }

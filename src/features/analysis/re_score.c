@@ -12,6 +12,15 @@
 
 #include <string.h>
 
+// Entries that start a function. A chained continuation is counted with the function.
+static size_t pdata_funcs(const re_pe_t *pe) {
+    size_t n = 0;
+    for (size_t i = 0; i < RE_VEC_LEN(&pe->unwind); i++)
+        if (!re_pe_unwind_is_part(RE_VEC_PTR(&pe->unwind, re_pe_unwind_t, i)))
+            n++;
+    return n;
+}
+
 // The exception table against the walk. An entry counts only when a recovered
 // function starts exactly where the compiler said, because a function that merely
 // contains the stated start is the walk disagreeing with the image, not agreeing.
@@ -20,7 +29,10 @@ static size_t pdata_hits(const re_pe_t *pe, const re_fscan_t *scan) {
     for (size_t i = 0; i < RE_VEC_LEN(&pe->unwind); i++) {
         const re_pe_unwind_t *u = RE_VEC_PTR(&pe->unwind, re_pe_unwind_t, i);
         uint64_t va = pe->image_base + u->begin;
-        long idx = re_func_index_of(scan, va);
+        long idx;
+        if (re_pe_unwind_is_part(u))
+            continue; // the middle of a function, which no function should start at
+        idx = re_func_index_of(scan, va);
         if (idx >= 0 && re_func_at(scan, (size_t)idx)->va == va)
             hit++;
     }
@@ -150,7 +162,7 @@ void re_score_run(const re_pe_t *pe, re_code_t *code, const re_fscan_t *scan,
     if (!pe || !code || !scan || !xs || !out)
         return;
     out->n_funcs = RE_VEC_LEN(&scan->funcs);
-    out->n_pdata = RE_VEC_LEN(&pe->unwind);
+    out->n_pdata = pdata_funcs(pe);
     out->n_pdata_hit = pdata_hits(pe, scan);
     edge_sample(code, scan, jtables, a, out);
     call_stats(xs, scan, out);

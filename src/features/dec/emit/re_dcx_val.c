@@ -359,6 +359,10 @@ dx_val_t dx_width(dx_fn_t *x, dx_val_t v, uint8_t w, bool sgn) {
         v.w = w;
         return v;
     }
+    if (v.lo && v.lo_of == v.s && w <= 4) { // the low half needs no 64-bit operand
+        v.s = v.lo, v.prec = v.lo_prec, v.nw = 4;
+        v.lo = v.lo_of = NULL;
+    }
     uint8_t cw = v.nw ? v.nw : 8;
     if (v.stk && w == 8 && !sgn)
         return v;
@@ -371,6 +375,33 @@ dx_val_t dx_width(dx_fn_t *x, dx_val_t v, uint8_t w, bool sgn) {
     r.mem = v.mem, r.fx = v.fx, r.deps = v.deps, r.seq = v.seq;
     r.sg = sgn;
     r.ann = v.ann; // a narrower read of the same computation
+    return r;
+}
+
+uint8_t dx_c_width(dx_fn_t *x, const dx_val_t *v) {
+    if (!v->cst)
+        return v->nw && !v->stk ? v->nw : 8;
+    uint8_t w = v->w ? v->w : 8;
+    int64_t u = at_width(v->c, w, false), s = at_width(v->c, w, true);
+    if (w >= 8 && in_image(x, (uint64_t)v->c))
+        return 8; // a global's address
+    if (s < 0 && s > -0x10000)
+        return 4; // printed as a negative int
+    return (uint64_t)u > 0xFFFFFFFFu ? 8 : 4;
+}
+
+dx_val_t dx_wide(dx_fn_t *x, dx_val_t v) {
+    uint8_t cw = dx_c_width(x, &v);
+    dx_val_t r;
+    if (cw >= 8)
+        return v;
+    if (v.sg && !v.cst) // zero-extended in the register, where C would sign-extend
+        r = dx_text(x->a, DX_P_UNARY, 8, "(uint64_t)(%s)%s", dx_type(cw, false),
+                    dx_paren(x, &v, DX_P_UNARY));
+    else
+        r = dx_text(x->a, DX_P_UNARY, 8, "(uint64_t)%s", dx_paren(x, &v, DX_P_UNARY));
+    r.mem = v.mem, r.fx = v.fx, r.deps = v.deps, r.seq = v.seq;
+    r.ann = v.ann;
     return r;
 }
 

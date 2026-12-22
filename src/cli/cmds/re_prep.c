@@ -234,7 +234,7 @@ bool re_pick_func_at(re_ctx_t *ctx, const re_fscan_t *scan, const re_pe_t *pe, c
         *at_out = at;
     if (at >= pe->image_base && (at - pe->image_base) < pe->size_of_image &&
         re_pe_unwind_covering(pe, (uint32_t)(at - pe->image_base), &u)) {
-        uint64_t begin = pe->image_base + u.begin;
+        uint64_t begin = pe->image_base + re_pe_unwind_fn_begin(&u);
         fi = re_func_index_of(scan, begin);
         if (fi >= 0) {
             const re_func_t *f = re_func_at(scan, (size_t)fi);
