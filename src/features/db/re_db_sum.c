@@ -3,6 +3,7 @@
 // Owns: re_db_summary_fill and re_db_summary_apply, kept in one place so they agree.
 // Depends: re_db_priv.h. No I/O.
 #include "features/db/re_db_priv.h"
+#include "features/lib/re_flirt.h"
 
 #include <string.h>
 
@@ -121,6 +122,7 @@ void re_db_summary_fill(const re_analysis_t *an, uint64_t v[RE_DBV_COUNT]) {
     fill_scan(an, v);
     fill_names(an, v);
     fill_score(&an->score, v);
+    v[RE_DBV_SIG_SET] = re_flirt_builtin_id();
 }
 
 void re_db_summary_apply(const uint64_t v[RE_DBV_COUNT], re_analysis_t *an) {

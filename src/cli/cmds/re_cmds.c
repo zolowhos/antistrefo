@@ -299,6 +299,7 @@ int re_cmd_imports(re_ctx_t *ctx, const char *path, int argc, char **argv) {
         const re_pe_imp_t *im = RE_VEC_PTR(&l.pe.imports, re_pe_imp_t, i);
         re_jw_obj(&w);
         re_jw_kstr(&w, "module", im->dll);
+        re_jw_kbool(&w, "delay", im->delay);
         re_jw_key(&w, "symbols");
         re_jw_arr(&w);
         for (uint32_t k = 0; k < im->n_syms; k++) {

@@ -25,18 +25,27 @@ static void blank(re_code_t *c, re_span_t img, const re_disasm_t *dis, re_arena_
     c->lim = re_limits_entry();
 }
 
-static uint64_t code_bytes(const re_image_t *im) {
-    uint64_t total = 0;
-    uint16_t i = 0;
+static bool init_parts(re_code_t *c) {
+    re_code_part_t *v;
     uint64_t va = 0;
     uint64_t n = 0;
-    if (!im)
-        return 0;
-    while (re_image_exec_range(im, i, &va, &n)) {
-        total += n;
-        i++;
+    uint16_t count = 0;
+    while (re_image_exec_range(c->image, count, &va, &n))
+        count++;
+    if (count == 0)
+        return true;
+    v = (re_code_part_t *)re_arena_alloc(c->arena, count * sizeof(*v));
+    if (!v)
+        return false;
+    for (uint16_t i = 0; i < count && re_image_exec_range(c->image, i, &va, &n); i++) {
+        v[i].va = va;
+        v[i].len = n;
+        v[i].first = c->n_code;
+        c->n_code += n;
     }
-    return total;
+    c->parts = v;
+    c->n_parts = count;
+    return true;
 }
 
 bool re_code_from_image(re_code_t *c, re_span_t img, const re_image_t *image,
@@ -44,9 +53,8 @@ bool re_code_from_image(re_code_t *c, re_span_t img, const re_image_t *image,
     blank(c, img, dis, a);
     c->image = image;
     c->base = image ? image->base : 0;
-    if (!image || image->kind == RE_IMAGE_NONE || !dis)
+    if (!image || image->kind == RE_IMAGE_NONE || !init_parts(c) || !dis)
         return false;
-    c->n_code = code_bytes(image);
     return init_bits(c);
 }
 
@@ -63,63 +71,39 @@ bool re_code_init(re_code_t *c, re_span_t img, const re_pe_t *pe, const re_disas
     return re_code_from_image(c, img, im, dis, a);
 }
 
-static bool find(const re_code_t *c, uint64_t va, uint64_t *start, uint64_t *len) {
-    uint16_t i = 0;
-    uint64_t s = 0;
-    uint64_t n = 0;
-    if (!c || !c->image)
-        return false;
-    while (re_image_exec_range(c->image, i, &s, &n)) {
-        if (va >= s && va - s < n) {
-            *start = s;
-            *len = n;
-            return true;
-        }
-        i++;
+// The part va lies in, or NULL.
+static const re_code_part_t *find(const re_code_t *c, uint64_t va) {
+    for (uint16_t i = 0; c && i < c->n_parts; i++) {
+        const re_code_part_t *p = &c->parts[i];
+        if (va >= p->va && va - p->va < p->len)
+            return p;
     }
-    return false;
+    return NULL;
 }
 
 bool re_code_in_code(const re_code_t *c, uint64_t va) {
-    uint64_t start = 0;
-    uint64_t len = 0;
-    return find(c, va, &start, &len);
+    return find(c, va) != NULL;
 }
 
 void re_code_window(const re_code_t *c, uint64_t *lo, uint64_t *hi) {
-    uint64_t min = 0;
-    uint64_t max = 0;
-    bool any = false;
-    uint16_t i = 0;
-    uint64_t s = 0;
-    uint64_t n = 0;
-    if (!c || !c->image) {
-        *lo = 0;
-        *hi = 0;
-        return;
+    *lo = 0;
+    *hi = 0;
+    for (uint16_t i = 0; c && i < c->n_parts; i++) {
+        const re_code_part_t *p = &c->parts[i];
+        if (i == 0 || p->va < *lo)
+            *lo = p->va;
+        if (i == 0 || p->va + p->len > *hi)
+            *hi = p->va + p->len;
     }
-    while (re_image_exec_range(c->image, i, &s, &n)) {
-        if (!any || s < min)
-            min = s;
-        if (!any || s + n > max)
-            max = s + n;
-        any = true;
-        i++;
-    }
-    *lo = any ? min : 0;
-    *hi = any ? max : 0;
 }
 
 bool re_code_at(const re_code_t *c, uint64_t va, re_span_t *bytes) {
-    uint64_t start = 0;
-    uint64_t len = 0;
+    const re_code_part_t *p = find(c, va);
     uint64_t off = 0;
-    uint64_t left;
     re_span_t v;
-    if (!find(c, va, &start, &len) || !re_image_va2off(c->image, va, &off))
+    if (!p || !re_image_va2off(c->image, va, &off))
         return false;
-    left = (start + len) - va;
-    v = re_span_sub(c->img, off, left);
+    v = re_span_sub(c->img, off, p->va + p->len - va);
     if (!re_span_valid(v))
         return false;
     *bytes = v;
@@ -136,21 +120,11 @@ bool re_code_insn(const re_code_t *c, uint64_t va, re_insn_t *out) {
 }
 
 bool re_code_index(const re_code_t *c, uint64_t va, uint64_t *idx) {
-    uint64_t acc = 0;
-    uint16_t i = 0;
-    uint64_t s = 0;
-    uint64_t n = 0;
-    if (!c || !c->image)
+    const re_code_part_t *p = find(c, va);
+    if (!p)
         return false;
-    while (re_image_exec_range(c->image, i, &s, &n)) {
-        if (va >= s && va - s < n) {
-            *idx = acc + (va - s);
-            return true;
-        }
-        acc += n;
-        i++;
-    }
-    return false;
+    *idx = p->first + (va - p->va);
+    return true;
 }
 
 static bool in_bits(const re_code_t *c, uint64_t idx) {
@@ -197,9 +171,11 @@ bool re_code_offset(const re_code_t *c, uint64_t va, uint64_t *off) {
 }
 
 bool re_code_range(const re_code_t *c, uint16_t index, uint64_t *va, uint64_t *len) {
-    if (!c || !c->image)
+    if (!c || index >= c->n_parts || !va || !len)
         return false;
-    return re_image_exec_range(c->image, index, va, len);
+    *va = c->parts[index].va;
+    *len = c->parts[index].len;
+    return true;
 }
 
 bool re_code_hostile(const re_code_t *c, uint64_t va) {

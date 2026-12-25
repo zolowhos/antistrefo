@@ -129,6 +129,7 @@ static re_err_code_t one_sym(re_image_t *im, re_arena_t *a, re_span_t img, const
         re_image_bound_t b;
         b.va = value;
         b.end = value + size;
+        b.reach = 0;
         if (!RE_VEC_PUSH(&im->bounds, a, b))
             return RE_E_NOMEM;
     }

@@ -37,8 +37,19 @@ static void run_passes(re_analysis_t *an, re_deep_ctrl_t *c) {
     }
 }
 
+// What the reader wrote lives in two places: the tail of the database this run is about
+// to replace, which also holds types and comments, and the .alt beside the binary. Both
+// are carried over. The .alt is read second, so its names win.
 static void import_renames(re_analysis_t *an, re_arena_t *scratch, re_alt_t *user) {
+    re_db_t old;
+    re_err_t err;
+    bool bad = false;
+    const char *path = re_db_path(scratch, an->path.p);
     re_alt_init(user, scratch);
+    if (path && re_db_open(&old, path, an->file.whole, scratch, &err)) {
+        re_db_user_load(&old, user, &bad);
+        re_db_close(&old);
+    }
     if (re_alt_load(user, an->path.p))
         re_alt_apply(&an->scan, user);
 }
@@ -47,6 +58,7 @@ static void import_renames(re_analysis_t *an, re_arena_t *scratch, re_alt_t *use
 // chunks, so the text of one chunk is the most that is ever live.
 typedef struct {
     re_analysis_t *an;
+    re_deep_ctrl_t *ctrl;
     re_arena_t scratch;
 } dec_ctx_t;
 
@@ -84,19 +96,22 @@ static bool dec_chunk(void *ctx, size_t first, size_t n, re_db_dec_t *out) {
     dc.code = &d->an->code;
     dc.xrefs = &d->an->xs;
     dc.jtables = &d->an->jtables;
+    dc.tables = &d->an->tables;
     dc.arena = &work;
     dc.scan = &d->an->scan;
-    for (size_t j = 0; j < n; j++)
+    for (size_t j = 0; j < n && !cancelled(d->ctrl); j++)
         decompile_one(d, &dc, RE_VEC_PTR(&d->an->scan.funcs, re_func_t, first + j), &work, &out[j]);
     re_arena_free(&work);
-    return true;
+    return !cancelled(d->ctrl); // false abandons the temp file
 }
 
-static bool write_db(re_analysis_t *an, re_arena_t *scratch, const re_alt_t *user, bool done) {
+static bool write_db(re_analysis_t *an, re_arena_t *scratch, const re_alt_t *user, bool done,
+                     re_deep_ctrl_t *ctrl) {
     dec_ctx_t ctx;
     re_db_decsrc_t src;
     bool ok;
     ctx.an = an;
+    ctx.ctrl = ctrl;
     re_arena_init(&ctx.scratch, RE_ARENA_DEFAULT_BLOCK);
     src.chunk = dec_chunk;
     src.ctx = &ctx;
@@ -126,9 +141,9 @@ bool re_deep_run(re_analysis_t *out, re_deep_ctrl_t *ctrl) {
         re_deep_data(out, &scratch);
     }
     import_renames(out, &scratch, &user);
-    done = !cancelled(ctrl) && !out->scan.truncated;
+    done = !out->scan.truncated;
     phase(ctrl, RE_DEEP_PHASE_WRITE);
-    if (!write_db(out, &scratch, &user, done))
+    if (!cancelled(ctrl) && !write_db(out, &scratch, &user, done, ctrl) && !cancelled(ctrl))
         RE_LOGW("deep pass finished but the database could not be written");
     re_arena_free(&scratch);
     return true;
@@ -186,7 +201,7 @@ bool re_deep_attach(re_analysis_t *an) {
     path = re_db_path(an->arena, an->path.p);
     if (!db || !path || !re_db_open(db, path, an->file.whole, an->arena, &err))
         return false;
-    if ((db->flags & RE_DB_COMPLETE) == 0) {
+    if (!re_db_current(db)) { // asked before anything is loaded, so nothing points into it
         re_db_close(db);
         return false;
     }

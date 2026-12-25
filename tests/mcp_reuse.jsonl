@@ -1,0 +1,10 @@
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"reuse-test","version":"1.0"}}}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"open_database","arguments":{"path":"__FIXTURE__","set_current":true}}}
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"execute_query","arguments":{"op":"funcs"}}}
+{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"execute_query","arguments":{"op":"analyze"}}}
+{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"rename_function","arguments":{"address":"0x1000","new_name":"named_by_agent"}}}
+{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"execute_query","arguments":{"op":"funcs"}}}
+{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"get_function_by_name","arguments":{"name":"named_by_agent"}}}
+{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"execute_query","arguments":{"op":"decompile","addr":"0x1000"}}}
+{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"close_database","arguments":{}}}
+{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"execute_query","arguments":{"op":"funcs"}}}

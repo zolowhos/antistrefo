@@ -13,15 +13,21 @@
 #include "features/analysis/re_analyze.h"
 #include "features/code/re_code.h"
 #include "features/code/re_func.h"
+#include "features/code/re_jtable.h"
 #include "features/code/re_stack.h"
+#include "features/code/re_xref.h"
 #include "features/data/re_regions.h"
 #include "features/dec/re_cfg.h"
 #include "features/dec/re_dc_walk.h"
+#include "features/dec/re_decompile.h"
+#include "features/flow/re_flow.h"
 #include "features/meta/re_disasm.h"
 #include "features/pe/re_pe.h"
 #include "utils/mem/re_arena.h"
 #include "utils/mem/re_vec.h"
+#include "utils/text/re_strbuf.h"
 
+#include "re_graph_fixture.h"
 #include "re_pe_fixture.h"
 #include "re_walk_fixture.h"
 
@@ -56,13 +62,34 @@ static bool reaches(const re_cfg_t *g, size_t from, int32_t to, uint8_t kind) {
     return false;
 }
 
+// The graph of f with what the cfg command gives it. scan may be NULL, and then nothing
+// but the bytes is known, which is enough for a function that calls and switches nowhere.
+static bool build(re_code_t *code, const re_fscan_t *scan, const re_func_t *f, re_cfg_t *g,
+                  re_arena_t *a) {
+    re_decomp_t d;
+    re_xrefset_t xs;
+    re_vec_t tables;
+    memset(&d, 0, sizeof(d));
+    d.code = code;
+    d.scan = scan;
+    d.arena = a;
+    if (scan) {
+        re_xref_build_image(code, scan, code->image, a, &xs);
+        re_vec_init(&tables, sizeof(re_jtable_t));
+        re_jtable_scan(code, scan, a, &tables);
+        d.xrefs = &xs;
+        d.jtables = &tables;
+    }
+    return re_cfg_build(&d, f, g);
+}
+
 // The block partitioning and the edges. Every expectation here is derived from the
 // hand assembled fixture above, so a failure names the edge that changed rather than
 // just a count that moved.
 static void check_graph(re_code_t *code, const re_func_t *f, re_arena_t *a) {
     re_cfg_t g;
     uint8_t kinds[4];
-    RE_CHECK(re_cfg_build(code, f, &g, a));
+    RE_CHECK(build(code, NULL, f, &g, a));
     RE_CHECK_FITS(g.blocks, 4);
     RE_CHECK(!g.truncated);
     RE_CHECK_EQ_U(term_of(&g, 0), RE_CFG_TERM_COND);
@@ -77,6 +104,335 @@ static void check_graph(re_code_t *code, const re_func_t *f, re_arena_t *a) {
     RE_CHECK_EQ_U(succ_kinds(&g, 0, kinds, 4), 2);
     RE_CHECK_EQ_U(g.n_unknown, 0);
     RE_CHECK_EQ_U(g.n_unresolved, 0);
+}
+
+// One block or edge a fixture must produce. A block's address is relative to the image.
+typedef struct {
+    uint32_t rva;
+    uint8_t term;
+} want_block_t;
+typedef struct {
+    uint32_t from;
+    int32_t to;
+    uint8_t kind;
+} want_edge_t;
+
+// The whole graph, in order: every block with its terminator, and every edge. A graph
+// with one edge too many is as wrong as one with an edge missing, so nothing is left
+// to a count or a lookup.
+static void check_exact(const re_cfg_t *g, const want_block_t *wb, size_t nb, const want_edge_t *we,
+                        size_t ne) {
+    RE_CHECK_FITS(g->blocks, nb);
+    RE_CHECK_FITS(g->edges, ne);
+    for (size_t i = 0; i < nb && i < RE_VEC_LEN(&g->blocks); i++) {
+        const re_cfg_block_t *b = RE_VEC_PTR(&g->blocks, re_cfg_block_t, i);
+        RE_CHECK_EQ_HEX(b->va, GRAPH_BASE + wb[i].rva);
+        RE_CHECK_EQ_STR(re_cfg_term_name(b->term), re_cfg_term_name(wb[i].term));
+    }
+    for (size_t i = 0; i < ne && i < RE_VEC_LEN(&g->edges); i++) {
+        const re_cfg_edge_t *e = RE_VEC_PTR(&g->edges, re_cfg_edge_t, i);
+        RE_CHECK_EQ_U(e->from, we[i].from);
+        RE_CHECK_EQ_U(e->to, we[i].to);
+        RE_CHECK_EQ_STR(re_cfg_edge_name(e->kind), re_cfg_edge_name(we[i].kind));
+    }
+}
+
+// Open one of the graph fixtures. False means the build has no decoder for its machine.
+static bool open_graph(uint8_t *img, const graph_fix_t *x, re_arena_t *a, re_pe_t *pe,
+                       re_code_t *code) {
+    const re_disasm_t *dis = re_disasm_find(re_disasm_for_machine(x->machine));
+    re_span_t span = {img, HDRS + x->n};
+    if (!dis)
+        return false;
+    graph_build_pe(img, x);
+    RE_CHECK(re_pe_parse(span, a, pe) == RE_OK && pe->valid);
+    RE_CHECK(re_code_init(code, span, pe, dis, a));
+    return true;
+}
+
+static re_func_t graph_func(uint32_t size) {
+    re_func_t f;
+    memset(&f, 0, sizeof(f));
+    f.va = GRAPH_BASE + TEXT_RVA;
+    f.rva = TEXT_RVA;
+    f.size = size;
+    return f;
+}
+
+// The scanned function that starts at rva. NULL has already failed the suite.
+static const re_func_t *func_at(const re_fscan_t *scan, uint32_t rva) {
+    long at = re_func_index_of(scan, GRAPH_BASE + rva);
+    const re_func_t *f = at >= 0 ? re_func_at(scan, (size_t)at) : NULL;
+    RE_CHECK(f != NULL && f->va == GRAPH_BASE + rva);
+    return f && f->va == GRAPH_BASE + rva ? f : NULL;
+}
+
+// A block that runs into the next one reaches it, whether its last instruction is a
+// call or not. One that ends in __fastfail, at bytes that do not decode, or at the end
+// of the function's extent still stops where it stops.
+static void check_fall(void) {
+    static const want_block_t kBlocks[] = {
+        {0x1000, RE_CFG_TERM_COND}, {0x1004, RE_CFG_TERM_FALL}, {0x1006, RE_CFG_TERM_COND},
+        {0x100C, RE_CFG_TERM_CALL}, {0x1011, RE_CFG_TERM_COND}, {0x1015, RE_CFG_TERM_CUT},
+        {0x101C, RE_CFG_TERM_COND}, {0x1021, RE_CFG_TERM_CUT},  {0x1024, RE_CFG_TERM_RET},
+    };
+    static const want_edge_t kEdges[] = {
+        {0, 4, RE_CFG_EDGE_TAKEN}, {0, 1, RE_CFG_EDGE_FALL}, {1, 2, RE_CFG_EDGE_FALL},
+        {2, 2, RE_CFG_EDGE_TAKEN}, {2, 3, RE_CFG_EDGE_FALL}, {3, 4, RE_CFG_EDGE_FALL},
+        {4, 6, RE_CFG_EDGE_TAKEN}, {4, 5, RE_CFG_EDGE_FALL}, {6, 8, RE_CFG_EDGE_TAKEN},
+        {6, 7, RE_CFG_EDGE_FALL},
+    };
+    uint8_t img[GRAPH_IMG_BYTES];
+    re_arena_t a;
+    re_pe_t pe;
+    re_code_t code;
+    re_cfg_t g;
+    uint8_t kinds[4];
+    re_func_t f = graph_func(FALL_SIZE);
+    re_arena_init(&a, 65536);
+    if (!open_graph(img, &kFallFix, &a, &pe, &code)) {
+        RE_FAIL("no x86-64 decoder");
+        return;
+    }
+    RE_CHECK(build(&code, NULL, &f, &g, &a));
+    check_exact(&g, kBlocks, 9, kEdges, 10);
+    RE_CHECK_EQ_U(g.n_unknown, 2);
+    RE_CHECK_EQ_U(g.n_unresolved, 0);
+    // Cut the extent at the loop head: 1004 has nothing left to run into.
+    f.size = 6;
+    RE_CHECK(build(&code, NULL, &f, &g, &a));
+    RE_CHECK_FITS(g.blocks, 2);
+    RE_CHECK_EQ_U(term_of(&g, 1), RE_CFG_TERM_CUT);
+    RE_CHECK_EQ_U(succ_kinds(&g, 1, kinds, 4), 0);
+    re_arena_free(&a);
+}
+
+// The cases of a switch are blocks and edges, though nothing but the table names them.
+// The function comes from the scan, because the dispatch it records is what leads to
+// the table. The terminator keeps its name: the edges are what say it was resolved.
+static void check_switch(void) {
+    static const want_block_t kBlocks[] = {
+        {0x1000, RE_CFG_TERM_COND}, {0x1005, RE_CFG_TERM_INDIRECT}, {0x101A, RE_CFG_TERM_RET},
+        {0x1020, RE_CFG_TERM_FALL}, {0x1025, RE_CFG_TERM_RET},      {0x1029, RE_CFG_TERM_RET},
+    };
+    static const want_edge_t kEdges[] = {
+        {0, 5, RE_CFG_EDGE_TAKEN}, {0, 1, RE_CFG_EDGE_FALL}, {1, 2, RE_CFG_EDGE_CASE},
+        {1, 3, RE_CFG_EDGE_CASE},  {1, 4, RE_CFG_EDGE_CASE}, {3, 4, RE_CFG_EDGE_FALL},
+    };
+    uint8_t img[GRAPH_IMG_BYTES];
+    re_arena_t a;
+    re_pe_t pe;
+    re_code_t code;
+    re_fscan_t scan;
+    re_cfg_t g;
+    re_vec_t tables;
+    re_arena_init(&a, 65536);
+    if (!open_graph(img, &kSwitchFix, &a, &pe, &code)) {
+        RE_FAIL("no x86-64 decoder");
+        return;
+    }
+    re_func_scan(&code, &a, &scan);
+    const re_func_t *f = func_at(&scan, 0x1000);
+    if (!f)
+        return;
+    RE_CHECK_EQ_HEX(f->dispatch, GRAPH_BASE + SWITCH_DISPATCH);
+    RE_CHECK_EQ_U(f->size, SWITCH_SIZE);
+    RE_CHECK(build(&code, &scan, f, &g, &a));
+    check_exact(&g, kBlocks, 6, kEdges, 6);
+    RE_CHECK_EQ_U(g.n_unknown, 0);
+    RE_CHECK_EQ_U(g.n_unresolved, 0);
+    // The scoreboard binds the tables a second time. The cases are linked by now, so
+    // that must not add the first one again.
+    re_vec_init(&tables, sizeof(re_jtable_t));
+    RE_CHECK_EQ_U(re_jtable_scan(&code, &scan, &a, &tables), 1);
+    RE_CHECK_EQ_U(re_flow_cfg_jtables(&g, &code, &tables, &a), 0);
+    RE_CHECK_FITS(g.edges, 6);
+    re_arena_free(&a);
+}
+
+// A call that never returns ends its path, and one that can return does not, however
+// much its callee looks like it halts. The verdict on 1028 comes from its own body, and
+// the one on 1021 from the name of the import it goes through.
+static void check_noreturn(void) {
+    static const want_block_t kBlocks[] = {
+        {0x1000, RE_CFG_TERM_COND}, {0x1004, RE_CFG_TERM_CALL}, {0x1009, RE_CFG_TERM_COND},
+        {0x100D, RE_CFG_TERM_CALL}, {0x1012, RE_CFG_TERM_COND}, {0x1017, RE_CFG_TERM_CALL},
+        {0x101C, RE_CFG_TERM_COND}, {0x1021, RE_CFG_TERM_CALL}, {0x1027, RE_CFG_TERM_RET},
+    };
+    static const want_edge_t kEdges[] = {
+        {0, 2, RE_CFG_EDGE_TAKEN}, {0, 1, RE_CFG_EDGE_FALL}, {2, 4, RE_CFG_EDGE_TAKEN},
+        {2, 3, RE_CFG_EDGE_FALL},  {3, 4, RE_CFG_EDGE_FALL}, {4, 6, RE_CFG_EDGE_TAKEN},
+        {4, 5, RE_CFG_EDGE_FALL},  {5, 6, RE_CFG_EDGE_FALL}, {6, 8, RE_CFG_EDGE_TAKEN},
+        {6, 7, RE_CFG_EDGE_FALL},
+    };
+    uint8_t img[GRAPH_IMG_BYTES];
+    re_arena_t a;
+    re_pe_t pe;
+    re_code_t code;
+    re_fscan_t scan;
+    re_cfg_t g;
+    re_arena_init(&a, 65536);
+    if (!open_graph(img, &kNoretFix, &a, &pe, &code)) {
+        RE_FAIL("no x86-64 decoder");
+        return;
+    }
+    re_func_scan(&code, &a, &scan);
+    const re_func_t *f = func_at(&scan, 0x1000);
+    const re_func_t *dies = func_at(&scan, 0x1028);
+    const re_func_t *jumps = func_at(&scan, 0x102C);
+    const re_func_t *slot = func_at(&scan, 0x1037);
+    if (!f || !dies || !jumps || !slot)
+        return;
+    RE_CHECK((dies->flags & RE_FUNC_NORETURN) != 0);
+    RE_CHECK((jumps->flags & RE_FUNC_NORETURN) == 0);
+    RE_CHECK((slot->flags & RE_FUNC_NORETURN) == 0);
+    RE_CHECK_EQ_U(f->size, NORET_SIZE);
+    RE_CHECK(build(&code, &scan, f, &g, &a));
+    check_exact(&g, kBlocks, 9, kEdges, 10);
+    RE_CHECK_EQ_U(g.n_unknown, 0);
+    RE_CHECK_EQ_U(g.n_unresolved, 0);
+    re_arena_free(&a);
+}
+
+// A branch reaches the block it names or none at all. One that leaves the function is a
+// tail edge, and one whose way out was never decoded is unresolved, not nearest block.
+static void check_leaving(void) {
+    static const want_block_t kBlocks[] = {
+        {0x1000, RE_CFG_TERM_COND}, {0x1004, RE_CFG_TERM_COND}, {0x1008, RE_CFG_TERM_COND}};
+    static const want_edge_t kEdges[] = {
+        {0, -1, RE_CFG_EDGE_TAIL}, {0, 1, RE_CFG_EDGE_FALL},  {1, -1, RE_CFG_EDGE_TAKEN},
+        {1, 2, RE_CFG_EDGE_FALL},  {2, 0, RE_CFG_EDGE_TAKEN}, {2, -1, RE_CFG_EDGE_FALL},
+    };
+    uint8_t img[GRAPH_IMG_BYTES];
+    re_arena_t a;
+    re_pe_t pe;
+    re_code_t code;
+    re_cfg_t g;
+    re_func_t f = graph_func(LEAVE_SIZE);
+    re_arena_init(&a, 65536);
+    if (!open_graph(img, &kLeaveFix, &a, &pe, &code)) {
+        RE_FAIL("no x86-64 decoder");
+        return;
+    }
+    RE_CHECK(build(&code, NULL, &f, &g, &a));
+    check_exact(&g, kBlocks, 3, kEdges, 6);
+    RE_CHECK(RE_VEC_AT(&g.blocks, re_cfg_block_t, 0).external);
+    RE_CHECK(!RE_VEC_AT(&g.blocks, re_cfg_block_t, 1).external);
+    RE_CHECK_EQ_U(g.n_unresolved, 2);
+    re_arena_free(&a);
+}
+
+// A thousand branches, each to the instruction after it, so every block but the last has
+// two edges to the next.
+enum { MANY = 1000, MANY_BYTES = MANY * 2 + 1 };
+
+static void many_code(uint8_t *code) {
+    for (size_t i = 0; i < MANY; i++) {
+        code[i * 2] = 0x74; // je +0
+        code[i * 2 + 1] = 0;
+    }
+    code[MANY * 2] = 0xC3;
+}
+
+// No block count is too many, and the graph is partial only when
+// the scan gave up on the body and nothing states where it ends.
+static void check_many(void) {
+    static uint8_t code_bytes[MANY_BYTES];
+    static uint8_t img[HDRS + sizeof(code_bytes)];
+    const graph_fix_t fix = {0x8664, code_bytes, sizeof(code_bytes), 0};
+    re_arena_t a;
+    re_pe_t pe;
+    re_code_t code;
+    re_cfg_t g;
+    size_t wrong = 0;
+    re_func_t f = graph_func((uint32_t)sizeof(code_bytes));
+    many_code(code_bytes);
+    re_arena_init(&a, 65536);
+    if (!open_graph(img, &fix, &a, &pe, &code)) {
+        RE_FAIL("no x86-64 decoder");
+        return;
+    }
+    RE_CHECK(build(&code, NULL, &f, &g, &a));
+    RE_CHECK_FITS(g.blocks, MANY + 1);
+    RE_CHECK_FITS(g.edges, MANY * 2);
+    RE_CHECK(!g.truncated);
+    for (size_t i = 0; i < RE_VEC_LEN(&g.edges); i++) {
+        const re_cfg_edge_t *e = RE_VEC_PTR(&g.edges, re_cfg_edge_t, i);
+        wrong += e->from != i / 2 || e->to != (int32_t)(i / 2 + 1) ||
+                 e->kind != (i % 2 ? RE_CFG_EDGE_FALL : RE_CFG_EDGE_TAKEN);
+    }
+    RE_CHECK_EQ_U(wrong, 0);
+    RE_CHECK_EQ_U(re_cfg_first_edge(&g, 700), 1400);
+    RE_CHECK_EQ_U(re_cfg_first_edge(&g, MANY), MANY * 2);
+    f.flags = RE_FUNC_TRUNC;
+    RE_CHECK(build(&code, NULL, &f, &g, &a) && g.truncated);
+    f.flags = RE_FUNC_TRUNC | RE_FUNC_UNWIND;
+    RE_CHECK(build(&code, NULL, &f, &g, &a) && !g.truncated);
+    re_arena_free(&a);
+}
+
+static void check_arm64(void) {
+    static const want_block_t kBlocks[] = {
+        {0x1000, RE_CFG_TERM_COND}, {0x1004, RE_CFG_TERM_FALL}, {0x1008, RE_CFG_TERM_COND},
+        {0x100C, RE_CFG_TERM_CUT},  {0x1010, RE_CFG_TERM_RET},
+    };
+    static const want_edge_t kEdges[] = {
+        {0, 2, RE_CFG_EDGE_TAKEN}, {0, 1, RE_CFG_EDGE_FALL}, {1, 2, RE_CFG_EDGE_FALL},
+        {2, 4, RE_CFG_EDGE_TAKEN}, {2, 3, RE_CFG_EDGE_FALL},
+    };
+    static const want_block_t kCallBlocks[] = {
+        {0x1000, RE_CFG_TERM_COND}, {0x1004, RE_CFG_TERM_CALL}, {0x100C, RE_CFG_TERM_RET}};
+    static const want_edge_t kCallEdges[] = {{0, 2, RE_CFG_EDGE_TAKEN}, {0, 1, RE_CFG_EDGE_FALL}};
+    uint8_t img[GRAPH_IMG_BYTES];
+    re_arena_t a;
+    re_pe_t pe;
+    re_code_t code;
+    re_cfg_t g;
+    re_func_t f = graph_func((uint32_t)sizeof(kArmCode));
+    re_arena_init(&a, 65536);
+    // A build without Capstone has no ARM64 backend, and then there is nothing to check.
+    if (open_graph(img, &kArmFix, &a, &pe, &code)) {
+        RE_CHECK(build(&code, NULL, &f, &g, &a));
+        check_exact(&g, kBlocks, 5, kEdges, 5);
+        f.size = ARM_CALL_SIZE;
+        RE_CHECK(open_graph(img, &kArmCallFix, &a, &pe, &code));
+        RE_CHECK(build(&code, NULL, &f, &g, &a));
+        check_exact(&g, kCallBlocks, 3, kCallEdges, 2);
+    }
+    re_arena_free(&a);
+}
+
+// csinc shares its number with ud2, so the scan ended the function on it and the
+// decompiler dropped everything after it. Both have to see the whole body.
+static void check_arm64_body(void) {
+    static const char *const kText[] = {"mov", "csinc", "add", "ret"};
+    uint8_t img[GRAPH_IMG_BYTES];
+    re_arena_t a;
+    re_pe_t pe;
+    re_code_t code;
+    re_fscan_t scan;
+    re_decomp_t d;
+    re_strbuf_t out;
+    re_arena_init(&a, 65536);
+    if (open_graph(img, &kArmLineFix, &a, &pe, &code)) {
+        re_func_scan(&code, &a, &scan);
+        const re_func_t *f = func_at(&scan, 0x1000);
+        RE_CHECK_EQ_U(f ? f->size : 0, sizeof(kArmLineCode));
+        RE_CHECK_EQ_U(f ? f->n_insns : 0, 4);
+        RE_CHECK(f && (f->flags & RE_FUNC_RET) && !(f->flags & RE_FUNC_NORETURN));
+        re_func_t whole = graph_func((uint32_t)sizeof(kArmLineCode));
+        memset(&d, 0, sizeof(d));
+        d.code = &code;
+        d.arena = &a;
+        re_strbuf_init(&out, &a);
+        re_decompile_func(&d, &whole, NULL, &out);
+        const char *at = out.p ? out.p : "";
+        for (size_t i = 0; i < sizeof(kText) / sizeof(kText[0]) && at; i++) {
+            at = strstr(at, kText[i]);
+            RE_CHECK(at != NULL);
+        }
+    }
+    re_arena_free(&a);
 }
 
 // The walk on its own, because the decompiler reads the same structure and a missing
@@ -141,7 +497,7 @@ static void drive_malformed(const uint8_t *bytes, size_t n) {
     }
     re_func_scan(&code, &a, &scan);
     for (size_t i = 0; i < RE_VEC_LEN(&scan.funcs); i++)
-        re_cfg_build(&code, RE_VEC_PTR(&scan.funcs, re_func_t, i), &g, &a);
+        build(&code, &scan, RE_VEC_PTR(&scan.funcs, re_func_t, i), &g, &a);
     re_vec_init(&out, sizeof(re_region_t));
     re_region_scan(&code, &scan, NULL, &pe, 512, &out, &truncated, &a);
     re_arena_free(&a);
@@ -241,13 +597,18 @@ static void check_regions(re_code_t *code, const re_fscan_t *scan, const re_pe_t
 
 // With --emit <path>, write the fixture to disk and stop; --emit-walk writes the
 // recovery fixture instead, which is the one whose bodies need junk resync, an
-// overlap, the instruction ceiling and a declared non-returning tail. The command
+// overlap, the instruction ceiling and a declared non-returning tail, --emit-switch
+// writes the one whose cases only a jump table names, --emit-noret the one with calls
+// that do and do not come back, and --emit-many the one of a thousand blocks. The command
 // layer lives in the executable rather than in a library, so the only way to test a
 // command is to run it against a real file, and this is how that file appears.
 // Without a flag this is the normal suite.
 static int emit_fixture(int argc, char **argv) {
     static uint8_t img[IMG_BYTES];
     static uint8_t walk[WALK_IMG_BYTES];
+    static uint8_t graph[GRAPH_IMG_BYTES];
+    static uint8_t code[MANY_BYTES];
+    static uint8_t many[HDRS + MANY_BYTES];
     const uint8_t *bytes = img;
     size_t n = sizeof(img);
     FILE *fh;
@@ -257,6 +618,20 @@ static int emit_fixture(int argc, char **argv) {
         walk_build_pe(walk);
         bytes = walk;
         n = sizeof(walk);
+    } else if (strcmp(argv[1], "--emit-switch") == 0) {
+        graph_build_pe(graph, &kSwitchFix);
+        bytes = graph;
+        n = HDRS + kSwitchFix.n;
+    } else if (strcmp(argv[1], "--emit-noret") == 0) {
+        graph_build_pe(graph, &kNoretFix);
+        bytes = graph;
+        n = HDRS + kNoretFix.n;
+    } else if (strcmp(argv[1], "--emit-many") == 0) {
+        const graph_fix_t fix = {0x8664, code, sizeof(code), 0};
+        many_code(code);
+        graph_build_pe(many, &fix);
+        bytes = many;
+        n = sizeof(many);
     } else {
         build_pe(img);
     }
@@ -311,6 +686,13 @@ int main(int argc, char **argv) {
     // loop-free diamond must not collapse to one.
     check_graph(&code, &f, &a);
     check_walk(&code, &f, &a);
+    check_fall();
+    check_switch();
+    check_noreturn();
+    check_leaving();
+    check_many();
+    check_arm64();
+    check_arm64_body();
     check_regions(&code, &scan, &pe, &a);
     check_pass_records();
     check_analysis();

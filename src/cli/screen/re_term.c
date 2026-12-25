@@ -7,6 +7,7 @@
 #include "utils/tui/re_tui.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #if defined(_WIN32)
@@ -18,6 +19,9 @@
 #    include <termios.h>
 #    include <unistd.h>
 #endif
+
+// How long an escape byte waits for the rest of its sequence before it is the Escape key.
+#define ESC_QUIET_MS 25u
 
 #define SEQ_ALT_ON "\x1b[?1049h"
 #define SEQ_ALT_OFF "\x1b[?1049l"
@@ -101,6 +105,11 @@ static void font_keys(WORD vk) {
 static void font_set(bool smaller) {
     HANDLE h = GetStdHandle(STD_OUTPUT_HANDLE);
     CONSOLE_FONT_INFOEX f;
+    const char *want = getenv("RE_GUI_FONT");
+    // The keys go to whatever window is in front. RE_GUI_FONT=0 is for a session that is
+    // not in front of anybody: a script, a recording, a pseudo console.
+    if (want && want[0] == '0')
+        return;
     if (!smaller) {
         if (!font_mode)
             return;
@@ -299,6 +308,39 @@ static void mouse_cell(COORD pos, uint16_t *row, uint16_t *col) {
     *row = (uint16_t)y;
 }
 
+// The button byte of a move, as the SGR report has it: which button is held, or 3.
+static uint8_t held_button(uint32_t down) {
+    if (down & FROM_LEFT_1ST_BUTTON_PRESSED)
+        return (uint8_t)(RE_MOUSE_MOVE | RE_MOUSE_LEFT);
+    if (down & FROM_LEFT_2ND_BUTTON_PRESSED)
+        return (uint8_t)(RE_MOUSE_MOVE | RE_MOUSE_MIDDLE);
+    if (down & RIGHTMOST_BUTTON_PRESSED)
+        return (uint8_t)(RE_MOUSE_MOVE | RE_MOUSE_RIGHT);
+    return (uint8_t)(RE_MOUSE_MOVE | 3u);
+}
+
+static uint8_t pressed_button(uint32_t bit) {
+    if (bit & FROM_LEFT_1ST_BUTTON_PRESSED)
+        return (uint8_t)RE_MOUSE_LEFT;
+    if (bit & FROM_LEFT_2ND_BUTTON_PRESSED)
+        return (uint8_t)RE_MOUSE_MIDDLE;
+    if (bit & RIGHTMOST_BUTTON_PRESSED)
+        return (uint8_t)RE_MOUSE_RIGHT;
+    return (uint8_t)(bit & FROM_LEFT_3RD_BUTTON_PRESSED ? RE_MOUSE_BACK : RE_MOUSE_FORWARD);
+}
+
+static bool emit_wheel(const MOUSE_EVENT_RECORD *m, re_ev_t *out) {
+    short delta = (short)HIWORD(m->dwButtonState);
+    if (m->dwEventFlags & MOUSE_HWHEELED)
+        out->button = (uint8_t)(delta > 0 ? RE_MOUSE_WHEEL_RIGHT : RE_MOUSE_WHEEL_LEFT);
+    else
+        out->button = (uint8_t)(delta > 0 ? RE_MOUSE_WHEEL_UP : RE_MOUSE_WHEEL_DOWN);
+    if (m->dwControlKeyState & SHIFT_PRESSED)
+        out->button |= (uint8_t)RE_MOUSE_SHIFT;
+    out->press = true;
+    return true;
+}
+
 static bool emit_move(re_term_t *t, COORD pos, re_ev_t *out) {
     uint16_t row = 0;
     uint16_t col = 0;
@@ -311,7 +353,7 @@ static bool emit_move(re_term_t *t, COORD pos, re_ev_t *out) {
         return false;
     memset(out, 0, sizeof(*out));
     out->kind = RE_EV_MOUSE;
-    out->button = 32;
+    out->button = held_button(t->mouse_down);
     out->press = false;
     out->row = row;
     out->col = col;
@@ -319,8 +361,9 @@ static bool emit_move(re_term_t *t, COORD pos, re_ev_t *out) {
 }
 
 static bool take_mouse(re_term_t *t, const MOUSE_EVENT_RECORD *m, re_ev_t *out) {
-    uint32_t mask =
-        FROM_LEFT_1ST_BUTTON_PRESSED | FROM_LEFT_2ND_BUTTON_PRESSED | RIGHTMOST_BUTTON_PRESSED;
+    uint32_t mask = FROM_LEFT_1ST_BUTTON_PRESSED | FROM_LEFT_2ND_BUTTON_PRESSED |
+                    RIGHTMOST_BUTTON_PRESSED | FROM_LEFT_3RD_BUTTON_PRESSED |
+                    FROM_LEFT_4TH_BUTTON_PRESSED;
     if (m->dwEventFlags & MOUSE_MOVED) {
         t->mouse_down = m->dwButtonState & mask;
         return emit_move(t, m->dwMousePosition, out);
@@ -328,12 +371,8 @@ static bool take_mouse(re_term_t *t, const MOUSE_EVENT_RECORD *m, re_ev_t *out) 
     memset(out, 0, sizeof(*out));
     out->kind = RE_EV_MOUSE;
     mouse_cell(m->dwMousePosition, &out->row, &out->col);
-    if (m->dwEventFlags & MOUSE_WHEELED) {
-        short delta = (short)HIWORD(m->dwButtonState);
-        out->button = delta > 0 ? (uint8_t)RE_MOUSE_WHEEL_UP : (uint8_t)RE_MOUSE_WHEEL_DOWN;
-        out->press = true;
-        return true;
-    }
+    if (m->dwEventFlags & (MOUSE_WHEELED | MOUSE_HWHEELED))
+        return emit_wheel(m, out);
     t->have_cell = true;
     t->cell_row = out->row;
     t->cell_col = out->col;
@@ -345,12 +384,7 @@ static bool take_mouse(re_term_t *t, const MOUSE_EVENT_RECORD *m, re_ev_t *out) 
     if (!bit)
         return false;
     out->press = down != 0;
-    if (bit & FROM_LEFT_1ST_BUTTON_PRESSED)
-        out->button = (uint8_t)RE_MOUSE_LEFT;
-    else if (bit & FROM_LEFT_2ND_BUTTON_PRESSED)
-        out->button = (uint8_t)RE_MOUSE_MIDDLE;
-    else
-        out->button = (uint8_t)RE_MOUSE_RIGHT;
+    out->button = pressed_button(bit);
     return true;
 }
 #endif
@@ -397,59 +431,80 @@ static size_t drain(re_term_t *t) {
     return total;
 }
 
+#if defined(_WIN32)
+// Read what the console has queued. True when a record is an event by itself; the bytes
+// of a sequence go to the decoder instead.
+static bool take_records(re_term_t *t, HANDLE h, re_ev_t *out) {
+    DWORD ev = 0;
+    while (GetNumberOfConsoleInputEvents(h, &ev) && ev > 0) {
+        INPUT_RECORD rec;
+        DWORD got = 0;
+        if (!ReadConsoleInputA(h, &rec, 1, &got) || got == 0)
+            return false;
+        if (rec.EventType == WINDOW_BUFFER_SIZE_EVENT) {
+            drain(t);
+            while (re_input_next(&t->in, out)) {
+            }
+            out->kind = RE_EV_RESIZE;
+            out->key = RE_KEY_RESIZE;
+            return true;
+        }
+        if (rec.EventType == MOUSE_EVENT && take_mouse(t, &rec.Event.MouseEvent, out))
+            return true;
+        if (rec.EventType == KEY_EVENT && rec.Event.KeyEvent.bKeyDown) {
+            char ch = rec.Event.KeyEvent.uChar.AsciiChar;
+            if (ch)
+                re_input_feed(&t->in, (const uint8_t *)&ch, 1);
+            // The decoder holds a few sequences. Taking them out as they complete is
+            // what keeps a burst of mouse reports from pushing each other out of it.
+            if (ch && re_input_next(&t->in, out))
+                return true;
+        }
+    }
+    return false;
+}
+
+// Sleep until there is input. False when the time ran out.
+static bool wait_input(re_term_t *t, unsigned ms, re_ev_t *out, bool *have) {
+    HANDLE h = RE_READ_HANDLE();
+    if (h == INVALID_HANDLE_VALUE)
+        return false;
+    *have = take_records(t, h, out);
+    if (t->in.n && ms > ESC_QUIET_MS)
+        ms = ESC_QUIET_MS; // that read left the start of a sequence, or Escape itself
+    return *have || (ms && WaitForSingleObject(h, ms) == WAIT_OBJECT_0);
+}
+#else
+static bool wait_input(re_term_t *t, unsigned ms, re_ev_t *out, bool *have) {
+    struct pollfd p;
+    p.fd = STDIN_FILENO;
+    p.events = POLLIN;
+    p.revents = 0;
+    *have = false;
+    (void)out;
+    // A timeout, or a signal: the caller redraws either way.
+    return poll(&p, 1, (int)ms) > 0 && drain(t) > 0;
+}
+#endif
+
 bool re_term_wait(re_term_t *t, re_ev_t *out, unsigned timeout_ms) {
     if (!t->open)
         return false;
     for (;;) {
+        bool have = false;
         if (re_input_next(&t->in, out))
             return true;
-#if defined(_WIN32)
-        // A resize arrives as a console event rather than as bytes, so the window
-        // record is drained here instead of waiting for a key that will never come.
-        HANDLE h = RE_READ_HANDLE();
-        DWORD ev = 0;
-        while (h != INVALID_HANDLE_VALUE && GetNumberOfConsoleInputEvents(h, &ev) && ev > 0) {
-            INPUT_RECORD rec;
-            DWORD got = 0;
-            if (!ReadConsoleInputA(h, &rec, 1, &got) || got == 0)
-                break;
-            if (rec.EventType == WINDOW_BUFFER_SIZE_EVENT) {
-                drain(t);
-                while (re_input_next(&t->in, out)) {
-                }
-                out->kind = RE_EV_RESIZE;
-                out->key = RE_KEY_RESIZE;
-                return true;
-            }
-            if (rec.EventType == MOUSE_EVENT && take_mouse(t, &rec.Event.MouseEvent, out))
-                return true;
-            if (rec.EventType == KEY_EVENT && rec.Event.KeyEvent.bKeyDown) {
-                char ch = rec.Event.KeyEvent.uChar.AsciiChar;
-                if (ch)
-                    re_input_feed(&t->in, (const uint8_t *)&ch, 1);
-            }
-        }
-        // A character mouse report is complete now. Waiting first drops the click.
+        // Bytes left over are the start of a sequence. The rest follows at once or never.
+        bool part = t->in.n != 0;
+        unsigned ms = part && timeout_ms > ESC_QUIET_MS ? ESC_QUIET_MS : timeout_ms;
+        bool more = wait_input(t, ms, out, &have);
+        if (have)
+            return true;
+        if (more)
+            continue;
         if (re_input_next(&t->in, out))
             return true;
-        if (timeout_ms == 0)
-            return false;
-        WaitForSingleObject(h, timeout_ms);
-#else
-        struct pollfd p;
-        p.fd = STDIN_FILENO;
-        p.events = POLLIN;
-        p.revents = 0;
-        int pr = poll(&p, 1, (int)timeout_ms);
-        if (pr <= 0)
-            return false; // a timeout, or a signal: the caller redraws either way
-        if (drain(t) == 0 && timeout_ms)
-            continue; // a wakeup with no bytes yet; try once more within the budget
-#endif
-        if (re_input_next(&t->in, out))
-            return true;
-        if (timeout_ms == 0)
-            return false;
+        return t->in.n && timeout_ms && re_input_flush(&t->in, out);
     }
 }
 

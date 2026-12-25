@@ -180,6 +180,81 @@ static void test_utf8_split_across_feeds(void) {
 }
 
 // Key names exist for a status bar, so a reader sees "Up" rather than a number.
+// Escape is also the first byte of every sequence. Only silence after it tells them apart,
+// and until then nothing may be decoded.
+static void test_escape_waits_for_silence(void) {
+    re_input_t in;
+    re_ev_t ev;
+    re_input_init(&in);
+    feed(&in, "\x1b");
+    RE_CHECK(!re_input_next(&in, &ev));
+    RE_CHECK(!re_input_next(&in, &ev));
+    RE_CHECK(re_input_flush(&in, &ev));
+    RE_CHECK_EQ_HEX(ev.key, RE_KEY_ESCAPE);
+    RE_CHECK(!re_input_flush(&in, &ev)); // once
+    // A sequence that never ended is dropped, and the key after it is read as itself.
+    feed(&in, "\x1b[1;");
+    RE_CHECK(!re_input_next(&in, &ev));
+    RE_CHECK(!re_input_flush(&in, &ev));
+    feed(&in, "x");
+    RE_CHECK(re_input_next(&in, &ev));
+    RE_CHECK_EQ_U(ev.key, 'x');
+}
+
+static void test_modified_keys(void) {
+    static const struct {
+        const char *seq;
+        uint32_t key;
+        bool shift, alt, ctrl;
+    } kCase[] = {{"\x1b[1;2A", RE_KEY_UP, true, false, false},
+                 {"\x1b[1;3D", RE_KEY_LEFT, false, true, false},
+                 {"\x1b[1;5C", RE_KEY_RIGHT, false, false, true},
+                 {"\x1b[1;8B", RE_KEY_DOWN, true, true, true},
+                 {"\x1b[A", RE_KEY_UP, false, false, false},
+                 {"\r", RE_KEY_ENTER, false, false, false},
+                 {"\n", RE_KEY_ENTER, false, false, true},
+                 {"\x1bOP", RE_KEY_F1, false, false, false},
+                 {"\x1b[15~", RE_KEY_F1 + 4u, false, false, false},
+                 {"\x1b[17~", RE_KEY_F1 + 5u, false, false, false},
+                 {"\x1b[24~", RE_KEY_F12, false, false, false}};
+    for (size_t i = 0; i < sizeof(kCase) / sizeof(kCase[0]); i++) {
+        re_input_t in;
+        re_ev_t ev;
+        re_input_init(&in);
+        feed(&in, kCase[i].seq);
+        RE_CHECK(re_input_next(&in, &ev));
+        RE_CHECK_EQ_HEX(ev.key, kCase[i].key);
+        RE_CHECK_EQ_U(ev.shift, kCase[i].shift);
+        RE_CHECK_EQ_U(ev.alt, kCase[i].alt);
+        RE_CHECK_EQ_U(ev.ctrl, kCase[i].ctrl);
+    }
+}
+
+// A drag, a hover, the wheel and the side buttons share one number in the report.
+static void test_mouse_kinds(void) {
+    static const struct {
+        const char *seq;
+        bool move, drag, click;
+        uint8_t button;
+    } kCase[] = {{"\x1b[<0;5;5M", false, false, true, RE_MOUSE_LEFT},
+                 {"\x1b[<32;5;5M", true, true, false, 32},
+                 {"\x1b[<35;5;5M", true, false, false, 35},
+                 {"\x1b[<65;5;5M", false, false, false, RE_MOUSE_WHEEL_DOWN},
+                 {"\x1b[<128;5;5M", false, false, false, RE_MOUSE_BACK},
+                 {"\x1b[<129;5;5M", false, false, false, RE_MOUSE_FORWARD}};
+    for (size_t i = 0; i < sizeof(kCase) / sizeof(kCase[0]); i++) {
+        re_input_t in;
+        re_ev_t ev;
+        re_input_init(&in);
+        feed(&in, kCase[i].seq);
+        RE_CHECK(re_input_next(&in, &ev));
+        RE_CHECK_EQ_U(ev.button, kCase[i].button);
+        RE_CHECK_EQ_U(re_input_is_move(&ev), kCase[i].move);
+        RE_CHECK_EQ_U(re_input_is_drag(&ev), kCase[i].drag);
+        RE_CHECK_EQ_U(re_input_is_click(&ev), kCase[i].click);
+    }
+}
+
 static void test_key_names(void) {
     RE_CHECK(strcmp(re_input_key_name(RE_KEY_UP), "Up") == 0);
     RE_CHECK(strcmp(re_input_key_name(RE_KEY_PGDN), "PgDn") == 0);
@@ -450,6 +525,9 @@ int main(void) {
     test_mouse_coordinates_are_zero_based();
     test_click_is_left_press();
     test_utf8_split_across_feeds();
+    test_escape_waits_for_silence();
+    test_modified_keys();
+    test_mouse_kinds();
     test_key_names();
     test_focus_order_and_wrap(&a);
     test_click_resolves_through_the_grid(&a);

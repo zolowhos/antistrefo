@@ -130,6 +130,11 @@ bool re_db_write(const re_analysis_t *an, const re_db_decsrc_t *dec, const re_al
 bool re_db_open(re_db_t *db, const char *path, re_span_t src, re_arena_t *a, re_err_t *err);
 void re_db_close(re_db_t *db);
 
+// Whether an open database can stand in for an analysis made now: it was finished, and
+// this program would name functions from the same signatures. One that is not current is
+// rebuilt, and the reader's own edits in it are carried over.
+bool re_db_current(const re_db_t *db);
+
 // A section's bytes, or an empty span when absent. Never past the end of the file.
 re_span_t re_db_section(const re_db_t *db, re_dbs_t id);
 

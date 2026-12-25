@@ -85,8 +85,8 @@ static const char *indexed(dx_em_t *e, const dx_val_t *a, uint8_t w) {
     if (!a->arr || a->ask != w || !a->aidx)
         return NULL;
     if (!a->astk)
-        return dx_text(x->a, DX_P_PRIMARY, w, "%s[%s]",
-                       dx_global_name(x, (uint64_t)a->abase, w, true), a->aidx)
+        return dx_text(x->a, DX_P_PRIMARY, w, "%s[%s]", dx_array_name(x, (uint64_t)a->abase, w),
+                       a->aidx)
             .s;
     const dx_slot_t *sl = dx_slot(x, a->aoff, false);
     if (!sl || sl->idx_w != w)

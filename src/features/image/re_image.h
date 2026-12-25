@@ -62,6 +62,7 @@ typedef struct {
 typedef struct {
     uint64_t va;
     uint64_t end;
+    uint64_t reach; // the highest end up to here, set by re_image_index_bounds
 } re_image_bound_t;
 
 typedef struct {
@@ -102,6 +103,10 @@ bool re_image_bind_pe(re_image_t *out, re_span_t img, const re_pe_t *pe, re_aren
 
 const re_pe_t *re_image_pe(const re_image_t *im);
 
+// Fill the header record reports read for a file that has none: the machine, and where the
+// image lies up to end. valid stays false, so nothing mistakes it for a real PE.
+void re_image_fill_pe(const re_image_t *im, uint64_t end, re_pe_t *pe);
+
 bool re_image_va2off(const re_image_t *im, uint64_t va, uint64_t *off);
 bool re_image_off2va(const re_image_t *im, uint64_t off, uint64_t *va);
 
@@ -113,7 +118,12 @@ bool re_image_sec_bytes(const re_image_t *im, const char *name, re_span_t *out);
 const re_image_imp_t *re_image_import_slot(const re_image_t *im, uint64_t slot_va);
 const re_image_exp_t *re_image_export_at(const re_image_t *im, uint64_t va);
 const re_image_sym_t *re_image_symbol_at(const re_image_t *im, uint64_t va);
+
+// The bound around va that starts closest to it, the shortest when several do. Bounds are searched
+// in address order, so whoever adds some calls re_image_index_bounds afterwards; opening an image
+// already has.
 bool re_image_bound_covering(const re_image_t *im, uint64_t va, re_image_bound_t *out);
+void re_image_index_bounds(re_image_t *im);
 
 uint8_t re_image_n_entry(const re_image_t *im);
 uint64_t re_image_entry(const re_image_t *im, uint8_t i);

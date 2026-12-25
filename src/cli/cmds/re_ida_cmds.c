@@ -195,8 +195,11 @@ int re_cmd_execute_query(re_ctx_t *ctx, const char *path, int argc, char **argv)
     int first = 0;
     bool has_len, has_off, has_rva;
     bool ok;
+    size_t limit;
     if (!re_cmd_parse(ctx, argc, argv, &first, ctx->err))
         return 2;
+    // The op applies its own default, and one without a default must not see ours.
+    limit = ctx->limit_given ? ctx->limit : 0;
     op = re_cmd_positional(argc, argv, first);
     if (!op) {
         RE_ERR_SET(ctx->err, RE_E_USAGE, "execute_query needs op");
@@ -217,7 +220,7 @@ int re_cmd_execute_query(re_ctx_t *ctx, const char *path, int argc, char **argv)
     err.code = RE_OK;
     ok = re_mcp_query_run(ctx->arena, db_path, op, arg, ctx->len, ctx->off, ctx->off, has_len,
                           has_off && !has_rva, has_rva, regex,
-                          ctx->has_pattern ? ctx->pattern.p : NULL, ctx->limit, ctx->offset,
+                          ctx->has_pattern ? ctx->pattern.p : NULL, limit, ctx->offset,
                           ctx->context, ctx->exports_path.n ? ctx->exports_path.p : NULL,
                           ctx->names_path.n ? ctx->names_path.p : NULL,
                           ctx->order_path.n ? ctx->order_path.p : NULL, &out, &err);

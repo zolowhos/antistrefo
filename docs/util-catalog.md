@@ -66,6 +66,7 @@ and the helper will be needed twice or loops over bytes, add it here first.
 |---|---|---|
 | `re_thread_*`, `re_atomic_*` | one worker thread, join, CPU count, a lock free 64-bit cell | `re_thread.h` |
 | `re_fsave_*` | temp file stream, header patch, atomic replace, in-place patch | `re_fsave.h` |
+| `re_stamp_*` | size and mtime of a path, to notice that a file changed | `re_stamp.h` |
 | `re_config_*` | user config.json: known fields plus unknown keys kept on write | `re_config.h` |
 
 ## Aggregator
@@ -114,6 +115,8 @@ conflating any two of them produces an answer that looks right:
 - `re_pe_export_forwarder` reports the module and function an export forwards to, or an
   empty string. A forwarder's target rva lands inside the export directory itself, where
   the linker wrote that string.
+- `re_seed_cover_exports` keeps every function walk out of the export directory where that
+  is part of `.text`, as it is in many 32-bit system files. The strings in it decode.
 
 An export therefore has a `kind` of `code`, `forwarder` or `data`, and a forwarder also
 carries `forwarder`. Real binaries need all three: `AmdPowerXpressRequestHighPerformance`

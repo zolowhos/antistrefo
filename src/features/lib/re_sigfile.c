@@ -212,7 +212,7 @@ static bool pat_finish(re_arena_t *a, pat_entry_t *e, re_str_t module, re_vec_t 
     s.pattern = re_str(re_arena_strndup(a, e->pat.p ? e->pat.p : "", e->pat.len));
     s.crc = e->crc;
     s.has_crc = e->have_crc;
-    return re_sig_compile(&s) && RE_VEC_PUSH(out, a, s);
+    return re_sig_compile(a, &s) && RE_VEC_PUSH(out, a, s);
 }
 
 // The file's own name, for the module of everything it defines.

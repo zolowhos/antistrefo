@@ -8,8 +8,8 @@
 // row wins, so the EVEX-only rows are consulted before the shared vector rows they
 // refine, and x87 sits beside the one byte map whose escapes it names.
 static const x64_ftab_t *const kTabs[] = {
-    &x64_tab0,  &x64_tab87,  &x64_tab1e, &x64_tab1,  &x64_tab1s,
-    &x64_tab1v, &x64_tab38e, &x64_tab38, &x64_tab3a,
+    &x64_tab0m, &x64_tab0,  &x64_tab87,  &x64_tab1e, &x64_tab1,
+    &x64_tab1s, &x64_tab1v, &x64_tab38e, &x64_tab38, &x64_tab3a,
 };
 
 unsigned x64_vlen(const x64_insn_t *in) {
@@ -64,7 +64,7 @@ const x64_form_t *x64_form_find(const x64_insn_t *in) {
         const x64_form_t *t = kTabs[k]->rows;
         size_t n = kTabs[k]->n;
         size_t j;
-        if (kTabs[k]->map != in->map)
+        if (kTabs[k]->map != in->map || (kTabs[k] == &x64_tab0m && !in->m32))
             continue;
         for (j = lower_bound(t, n, in->opcode); j < n && t[j].op == in->opcode; j++)
             if (form_match(&t[j], in, enc, lbit))

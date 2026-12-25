@@ -277,7 +277,7 @@ typedef struct dx_fn {
     uint32_t nuniq;
     uint16_t *uses;               // per flat op: reads of its result before it is overwritten
     uint8_t *esc;                 // per flat op: its register result is live out of the block
-    uint8_t *flive;               // per flat op: a flag writer whose flags something reads
+    uint8_t *flive;               // per flat op: a flag writer read for zero only is 1, for more 2
     uint8_t rv_w[DX_NREG];        // width of each register's variable
     const char *rv_name[DX_NREG]; // the variable a register lives in across blocks
     uint32_t n_unlowered;
@@ -303,6 +303,9 @@ bool dx_call_noreturn(const dx_fn_t *x, const re_insn_t *in);
 const re_jtable_t *dx_table_at(const dx_fn_t *x, uint64_t va);
 
 // ---- graph: re_dcx_graph.c and re_dcx_dom.c ----
+// Decode the body and cut it into blocks: the part of dx_build that says where the
+// blocks are, for a reader that needs neither their IR nor their links.
+bool dx_cut(dx_fn_t *x);
 bool dx_build(dx_fn_t *x);
 void dx_refresh(dx_fn_t *x);
 void dx_drop_canary(dx_fn_t *x);
@@ -348,7 +351,13 @@ const char *dx_ctype(uint8_t w, uint8_t ptr, bool sgn);
 void dx_mark_ptr(dx_fn_t *x, const dx_val_t *a, uint8_t w);
 const char *dx_const_text(dx_fn_t *x, int64_t c, uint8_t w);
 const char *dx_slot_name(dx_fn_t *x, int32_t off);
+// Whether va is a place in the loaded file rather than a number that happens to fit one.
+bool dx_in_image(const dx_fn_t *x, uint64_t va);
+
 const char *dx_global_name(dx_fn_t *x, uint64_t va, uint8_t w, bool deref);
+
+// The same for something that is about to be indexed, so a known table goes by its bare name.
+const char *dx_array_name(dx_fn_t *x, uint64_t va, uint8_t w);
 const char *dx_reg_name(dx_fn_t *x, unsigned reg, uint8_t w);
 const char *dx_mint(dx_fn_t *x, uint8_t w, int reg);
 bool dx_simple(const dx_val_t *v);
@@ -430,6 +439,9 @@ const char *dx_callee(dx_em_t *e, const re_ir_op_t *op);
 void dx_print(dx_fn_t *x, re_strbuf_t *out);
 
 // ---- the entry point: re_dcx_main.c ----
+// Clear x and cache and point them at f, ready for dx_cut or dx_build. The calling
+// convention and the stack record are the caller's to add when it has them.
+void dx_init(dx_fn_t *x, dx_cache_t *cache, const re_decomp_t *d, const re_func_t *f);
 bool dx_decompile(const re_decomp_t *d, const re_func_t *f, const re_stack_t *st, re_strbuf_t *out);
 #ifdef __cplusplus
 }

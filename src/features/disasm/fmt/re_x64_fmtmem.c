@@ -123,18 +123,19 @@ static unsigned elem_size(const x64_fctx_t *c) {
     }
 }
 
+// fs and gs are the only segments with a base in 64-bit mode. In 32-bit mode every
+// override is said, except the ds that an indirect branch reads as notrack.
 static void put_seg(re_strbuf_t *o, const x64_insn_t *in) {
-    if (in->seg == 5u)
-        re_strbuf_puts(o, "fs:");
-    else if (in->seg == 6u)
-        re_strbuf_puts(o, "gs:");
+    static const char *const kName[7] = {"", "es:", "cs:", "ss:", "ds:", "fs:", "gs:"};
+    if (in->seg >= 5u || (in->m32 && !(in->seg == 4u && in->opcode == 0xFFu)))
+        re_strbuf_puts(o, kName[in->seg % 7u]);
 }
 
 static void put_disp(re_strbuf_t *o, int64_t d, bool alone, unsigned asz) {
     if (alone) {
         uint64_t v = (uint64_t)d;
-        if (asz == 4u)
-            v &= 0xFFFFFFFFull;
+        if (asz < 8u)
+            v &= (1ull << (8u * asz)) - 1u;
         re_strbuf_appendf(o, "0x%llx", (unsigned long long)v);
         return;
     }
@@ -182,12 +183,13 @@ static int64_t scaled_disp(const x64_fctx_t *c, unsigned size) {
 // The MPX bndldx and bndstx address: base plus an index the scale does not apply to,
 // always 64-bit, whatever the address size prefix says.
 static bool put_mib(re_strbuf_t *o, const x64_insn_t *in) {
+    unsigned asz = in->m32 ? 4u : 8u;
     bool any = false;
     if (!(in->map == 1u && (in->opcode == 0x1Au || in->opcode == 0x1Bu) && in->pfx == 0u))
         return false;
     re_strbuf_putc(o, '[');
     if (in->base != RE_REG_NONE && in->base != RE_REG_RIP) {
-        re_strbuf_puts(o, x64_fmt_gp(in->base, 8, false));
+        re_strbuf_puts(o, x64_fmt_gp(in->base, asz, false));
         any = true;
     } else if (in->base == RE_REG_RIP) {
         re_strbuf_puts(o, "rip");
@@ -195,10 +197,10 @@ static bool put_mib(re_strbuf_t *o, const x64_insn_t *in) {
     }
     if (in->index != RE_REG_NONE) {
         re_strbuf_puts(o, any ? "+" : "");
-        re_strbuf_puts(o, x64_fmt_gp(in->index, 8, false));
+        re_strbuf_puts(o, x64_fmt_gp(in->index, asz, false));
         any = true;
     }
-    put_disp(o, in->disp, !any, 8);
+    put_disp(o, in->disp, !any, asz);
     re_strbuf_putc(o, ']');
     return true;
 }
@@ -238,8 +240,8 @@ void x64_fmt_vsib(re_strbuf_t *o, const x64_fctx_t *c, const char *spec) {
 void x64_fmt_moffs(re_strbuf_t *o, const x64_fctx_t *c, unsigned size) {
     const x64_insn_t *in = c->in;
     uint64_t v = (uint64_t)in->imm;
-    if (in->addrsize == 4u)
-        v &= 0xFFFFFFFFull;
+    if (in->addrsize < 8u)
+        v &= (1ull << (8u * in->addrsize)) - 1u;
     if (size && needs_kw(c, size))
         re_strbuf_puts(o, size_kw(size));
     put_seg(o, in);

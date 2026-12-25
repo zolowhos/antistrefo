@@ -43,6 +43,15 @@ extern "C" {
 #define RE_MOUSE_RIGHT 2u
 #define RE_MOUSE_WHEEL_UP 64u
 #define RE_MOUSE_WHEEL_DOWN 65u
+#define RE_MOUSE_WHEEL_LEFT 66u
+#define RE_MOUSE_WHEEL_RIGHT 67u
+#define RE_MOUSE_BACK 128u // the two side buttons
+#define RE_MOUSE_FORWARD 129u
+// The modifier bits of a button, and the bit that marks a move. A move with no button
+// held carries 3 in the low bits, so a drag is told from a hover.
+#define RE_MOUSE_SHIFT 4u
+#define RE_MOUSE_MODS 28u
+#define RE_MOUSE_MOVE 32u
 
 typedef enum {
     RE_EV_NONE = 0,
@@ -73,7 +82,6 @@ typedef struct {
 typedef struct {
     uint8_t buf[RE_INPUT_MAX];
     size_t n;
-    bool sticky_escape; // a lone ESC has been seen and may yet become a sequence
 } re_input_t;
 
 void re_input_init(re_input_t *in);
@@ -88,6 +96,11 @@ void re_input_feed(re_input_t *in, const uint8_t *p, size_t n);
 // exactly where it was.
 bool re_input_next(re_input_t *in, re_ev_t *out);
 
+// The stream has gone quiet, so an escape that was waiting for the rest of a sequence is
+// not getting one. A lone ESC is the Escape key, and half a sequence is dropped. False
+// when nothing was waiting. The reader decides how long quiet is.
+bool re_input_flush(re_input_t *in, re_ev_t *out);
+
 // A primary-button press. Motion and the wheel share the button byte in the SGR
 // report, and neither of them activates a control.
 bool re_input_is_click(const re_ev_t *ev);
@@ -95,6 +108,14 @@ bool re_input_is_click(const re_ev_t *ev);
 // A name for a key, for a status bar. "Up" rather than 0x110000, because a status bar
 // is read by a person. Unknown keys come back as "?" rather than as a number.
 const char *re_input_key_name(uint32_t key);
+
+// A mouse report that only says where the pointer is, with or without a button held.
+static inline bool re_input_is_move(const re_ev_t *ev) {
+    return ev->kind == RE_EV_MOUSE && (ev->button & (RE_MOUSE_MOVE | 64u)) == RE_MOUSE_MOVE;
+}
+static inline bool re_input_is_drag(const re_ev_t *ev) {
+    return re_input_is_move(ev) && (ev->button & 3u) == RE_MOUSE_LEFT;
+}
 
 #ifdef __cplusplus
 }

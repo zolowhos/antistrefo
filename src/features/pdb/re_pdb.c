@@ -80,6 +80,7 @@ static void apply_one(re_image_t *im, re_arena_t *a, uint64_t va, uint32_t size,
         return;
     bound.va = va;
     bound.end = va + size;
+    bound.reach = 0;
     RE_VEC_PUSH(&im->bounds, a, bound);
 }
 
@@ -95,6 +96,7 @@ static void apply_image(re_image_t *im, re_arena_t *a, const re_pdb_t *p) {
         const re_pdb_proc_t *s = RE_VEC_PTR(&p->procs, re_pdb_proc_t, i);
         apply_one(im, a, s->va, s->size, s->name, 1u);
     }
+    re_image_index_bounds(im);
 }
 
 static void read_body(const re_msf_t *m, re_msf_stream_t *st, uint32_t n, re_image_t *im,

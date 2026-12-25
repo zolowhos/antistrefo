@@ -103,9 +103,11 @@ typedef struct {
     // fills it in, because the id depends on what was drawn before it.
     uint8_t open_zone;
 
-    // The first page tab, and how many were actually drawn. A narrow row stops early,
-    // and a click past that would land on a function row if the count were a guess.
+    // The first page tab drawn, which tab that is, and how many were actually drawn. A
+    // narrow row leaves out the first ones when the active one would not fit after them,
+    // and a click past the last would land on a function row if the count were a guess.
     uint8_t tab_zone;
+    uint8_t tab_first;
     uint8_t tabs_drawn;
 
     // The first function row, and how many were drawn. A click on a name selects that

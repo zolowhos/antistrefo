@@ -94,6 +94,28 @@ static void test_prologue(void) {
     RE_CHECK(!g_arm->is_prologue(g_arm->ctx, 0x1000, re_span(kRet, 4)));
 }
 
+// Capstone numbers csinc 0x10B, which is ud2 on x86, and brk 0x50, which is push. An id
+// from here must not pass for an opcode, and only the instruction that halts says so.
+static void test_identity(void) {
+    static const uint8_t kCsinc[4] = {0x41, 0x04, 0x83, 0x1a}; // csinc w1,w2,w3,eq
+    static const uint8_t kBrk[4] = {0x00, 0x00, 0x3e, 0xd4};   // brk #0xf000
+    re_arena_t a;
+    re_strbuf_t sb;
+    re_insn_t in;
+    re_arena_init(&a, 0);
+    RE_CHECK(dec(kCsinc, 4, 0x1000, &in));
+    RE_CHECK_EQ_U(in.halt, RE_HALT_NONE);
+    RE_CHECK((in.insn_id & RE_INSN_ID_NATIVE) != 0);
+    RE_CHECK(RE_INSN_MAP(&in) > 3);
+    re_strbuf_init(&sb, &a);
+    g_arm->render(g_arm->ctx, &in, &a, &sb);
+    RE_CHECK_EQ_STR(sb.p ? sb.p : "", "csinc");
+    RE_CHECK(dec(kBrk, 4, 0x1000, &in));
+    RE_CHECK_EQ_U(in.halt, RE_HALT_TRAP);
+    RE_CHECK(RE_INSN_MAP(&in) > 3);
+    re_arena_free(&a);
+}
+
 static void test_render_and_regs(void) {
     re_arena_t a;
     re_strbuf_t sb;
@@ -140,6 +162,7 @@ void re_disasm_arm64_run(void) {
     test_branches();
     test_truncated();
     test_prologue();
+    test_identity();
     test_render_and_regs();
 }
 

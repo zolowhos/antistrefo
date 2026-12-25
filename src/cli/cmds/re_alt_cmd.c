@@ -41,9 +41,8 @@ int re_cmd_rename(re_ctx_t *ctx, const char *path, int argc, char **argv) {
         RE_ERR_SET(ctx->err, RE_E_USAGE, "rename <file> <addr|name> <newname>");
         return re_err_exit_code(ctx->err->code);
     }
-    if (!re_prepare(ctx, path, &f, &pe, &code))
+    if (!re_prep_scan(ctx, path, &f, &pe, &code, &scan, NULL))
         return re_err_exit_code(ctx->err->code);
-    re_func_scan(&code, ctx->arena, &scan);
     re_prep_names(ctx, path, NULL, &code, &scan, NULL);
     if (!re_alt_resolve(&scan, &pe, re_str(target), &rva)) {
         RE_ERR_SETF(ctx->err, RE_E_USAGE, "no function matches %s", target);
@@ -66,7 +65,6 @@ int re_cmd_rename(re_ctx_t *ctx, const char *path, int argc, char **argv) {
         re_file_close(&f);
         return re_err_exit_code(ctx->err->code);
     }
-    re_alt_apply(&scan, &alt);
     touch_session(ctx, path, rva, re_str(new_name));
     re_jw_init(&w, ctx->arena);
     re_envelope(&w, "rename", f.whole, &pe);

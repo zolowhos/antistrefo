@@ -9,6 +9,7 @@
 #include "utils/text/re_str.h"
 #include "cli/app/re_table.h"
 #include "cli/cmds/re_cmds.h"
+#include "mcp/session/re_mcp_session.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -27,9 +28,9 @@ static char kFlagOrder[] = "--order";
 
 static bool op_allowed(const char *op) {
     static const char *kOps[] = {
-        "info",    "triage",   "sections", "imports",   "exports", "strings", "funcs",
-        "xrefs",   "namerefs", "disasm",   "decompile", "cfg",     "search",  "hexdump",
-        "regions", "jtables",  "entropy",  "rules",     "vtables", "analyze", "demangle"};
+        "info",     "triage", "sections",  "imports", "exports",  "strings", "funcs",   "xrefs",
+        "namerefs", "disasm", "decompile", "cfg",     "search",   "hexdump", "regions", "jtables",
+        "entropy",  "rules",  "vtables",   "analyze", "demangle", "algos"};
     for (size_t i = 0; i < sizeof(kOps) / sizeof(kOps[0]); i++) {
         if (re_str_eq_cstr(re_str(op), kOps[i]))
             return true;
@@ -64,6 +65,7 @@ static int push_opt(char **argv, int argc, re_arena_t *a, char *flag, const char
 static bool capture_cmd(const re_cmd_t *cmd, const char *path, char **argv, int argc, re_arena_t *a,
                         re_strbuf_t *out, re_err_t *err) {
     re_ctx_t ctx;
+    re_mcp_lease_t lease = {NULL};
     FILE *sink;
     char chunk[4096];
     size_t got;
@@ -72,6 +74,8 @@ static bool capture_cmd(const re_cmd_t *cmd, const char *path, char **argv, int 
     ctx.arena = a;
     ctx.err = err;
     ctx.out = RE_FMT_OUT_JSON;
+    ctx.lend = re_mcp_lend;
+    ctx.lease = &lease;
     err->code = RE_OK;
     if (!re_cmd_parse(&ctx, argc, argv, &first, err))
         return false;
@@ -82,6 +86,7 @@ static bool capture_cmd(const re_cmd_t *cmd, const char *path, char **argv, int 
     }
     ctx.stream = sink;
     cmd->fn(&ctx, path, argc - first, argv + first);
+    re_mcp_return(&lease);
     rewind(sink);
     while ((got = fread(chunk, 1, sizeof(chunk), sink)) > 0)
         re_strbuf_append(out, chunk, got);
@@ -159,7 +164,7 @@ const char *re_mcp_query_reference(const char *query) {
         "execute_query ops (native, no Python):\n"
         "  info triage sections imports exports strings funcs xrefs namerefs\n"
         "  disasm decompile cfg search hexdump regions jtables\n"
-        "  entropy rules vtables analyze demangle\n"
+        "  entropy rules vtables analyze demangle algos\n"
         "Args: op, optional addr/pattern, len, off, rva, regex, pattern, limit, offset,\n"
         "  context, exports, names, order.\n"
         "Addresses: VA if inside image-base window, else RVA (0x... or hex).\n"
@@ -167,6 +172,7 @@ const char *re_mcp_query_reference(const char *query) {
         "Example: op=strings pattern=http  (literal) or regex=https?://\n"
         "Example: op=search addr=imm:00001E78  (dword; also text: raw: sym:)\n"
         "Unfiltered strings/search on large images need a filter per call.\n"
+        "cfg returns the whole graph unless limit or offset asks for a page.\n"
         "open_database first. save_database is unsupported.\n";
     static const char kDecomp[] =
         "Decompile: execute_query op=decompile addr=<ea>\n"
@@ -180,6 +186,8 @@ const char *re_mcp_query_reference(const char *query) {
     static const char kXref[] =
         "Xrefs: execute_query op=xrefs addr=<ea>\n"
         "called_from kept for compat; each hit has kind (call/jump/cond/data)\n"
+        "and lists every reference into the function: a hit whose func equals\n"
+        "subject_func is one of its own jumps. get_callers leaves those out.\n"
         "and from_text/from_len for the referring instruction.\n"
         "Each code hit also carries window[]: ~32 bytes of disasm each side of from.\n"
         "Pointer-table cells in readable non-exec sections that equal a string VA\n"
@@ -204,6 +212,16 @@ const char *re_mcp_query_reference(const char *query) {
         "Disasm: op=disasm addr=<ea> [len=N]. Emits func_va/func_rva/func_size/func_end\n"
         "and unwind when known. Mid-instruction addresses snap to insn_va.\n"
         "len is bytes after the requested address; snap does not shrink that window.\n";
+    static const char kCfg[] =
+        "Cfg: execute_query op=cfg addr=<ea> [limit=N] [offset=N]\n"
+        "block_list[] holds the basic blocks, succ[] the edges of each one by index.\n"
+        "kind is fall, taken, tail (leaves the function) or case (jump table entry);\n"
+        "an edge without to has no block here. A call block without an edge never\n"
+        "returns. truncated means the scan cut the function short.\n"
+        "The whole graph comes back unless limit or offset is passed, and a large\n"
+        "function has thousands of blocks (hundreds of KB): pass limit=1 to read blocks\n"
+        "and edges, the totals, before asking for all of it. A page adds shown and more\n"
+        "and keeps the graph's block numbers, so an edge may name another page's block.\n";
     static const char kName[] = "Namerefs: execute_query op=namerefs exports=<provider>\n"
                                 "  or names=<file> [order=<file>]\n"
                                 "RIP-relative loads of those exact names, in instruction order.\n";
@@ -223,6 +241,8 @@ const char *re_mcp_query_reference(const char *query) {
             return kDisasm;
         if (re_str_find_cstr(q, "nameref", 0) >= 0)
             return kName;
+        if (re_str_find_cstr(q, "cfg", 0) >= 0 || re_str_find_cstr(q, "control flow", 0) >= 0)
+            return kCfg;
     }
     return kDefault;
 }

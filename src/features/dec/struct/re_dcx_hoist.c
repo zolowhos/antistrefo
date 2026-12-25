@@ -115,8 +115,10 @@ static const char *rewrite_line(dx_fn_t *x, const char *src, const char *old, co
     re_strbuf_init(&b, x->a);
     while (old[ol])
         ol++;
+    const char *end = src + re_str(src).n;
     for (const char *p = src; *p;) {
-        if (re_str_eq(re_strn(p, ol), re_strn(old, ol))) {
+        // Only where a whole name still fits: past the end is somebody else's memory.
+        if (ol && ol <= (size_t)(end - p) && re_str_eq(re_strn(p, ol), re_strn(old, ol))) {
             char prev = p > src ? p[-1] : 0, next = p[ol];
             if (!is_word(prev) && !is_word(next)) {
                 re_strbuf_puts(&b, neu);

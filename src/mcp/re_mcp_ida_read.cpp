@@ -5,6 +5,7 @@
 #include "mcp/re_mcp_ida.h"
 
 #include "features/analysis/re_alt.h"
+#include "features/code/find/re_callers.h"
 #include "features/code/re_func.h"
 #include "features/code/re_stack.h"
 #include "features/code/re_xref.h"
@@ -22,6 +23,9 @@
 #include <cstdio>
 
 namespace {
+
+// How many callers or callees one answer lists; total says how many there are.
+constexpr size_t kMaxEdges = 64;
 
 void begin_out(re_ctx_t *ctx, re_jw_t *w, const char *tool) {
     re_jw_init(w, ctx->arena);
@@ -56,12 +60,12 @@ void emit_func(re_jw_t *w, const re_func_t *fn) {
 }
 
 bool load_fn(re_ctx_t *ctx, const char *path, int argc, char **argv, bool by_name, re_file_t *f,
-             re_pe_t *pe, re_code_t *code, re_fscan_t *scan, const re_func_t **out) {
+             re_pe_t *pe, re_code_t *code, re_fscan_t *scan, re_xrefset_t *xs,
+             const re_func_t **out) {
     const char *tok = pos1(argc, argv);
     uint32_t rva = 0;
-    if (!re_prepare(ctx, path, f, pe, code))
+    if (!re_prep_scan(ctx, path, f, pe, code, scan, xs))
         return false;
-    re_func_scan(code, ctx->arena, scan);
     re_prep_names(ctx, path, NULL, code, scan, NULL);
     if (by_name) {
         if (!tok || !re_alt_resolve(scan, pe, re_str(tok), &rva)) {
@@ -91,24 +95,43 @@ bool load_fn(re_ctx_t *ctx, const char *path, int argc, char **argv, bool by_nam
     return true;
 }
 
-void write_edges(re_jw_t *w, const char *key, const re_xrefset_t *xs, re_arena_t *a, uint64_t va,
-                 uint64_t size, bool into) {
+const char *ref_kind(uint8_t k) {
+    return k == RE_XR_CALL ? "call" : k == RE_XR_JUMP ? "jump" : k == RE_XR_COND ? "cond" : "data";
+}
+
+// The function at the other end, so a caller need not look every address up.
+void other_end(re_jw_t *w, const re_fscan_t *scan, const re_pe_t *pe, uint64_t va) {
+    const re_func_t *f = re_func_at(scan, (size_t)re_func_whole(scan, pe, va));
+    if (!f)
+        return;
+    re_jw_khex(w, "func", f->va, 16);
+    if (f->name.n)
+        re_jw_kstr(w, "func_name", f->name);
+}
+
+void write_edges(re_jw_t *w, const char *key, const re_xrefset_t *xs, const re_fscan_t *scan,
+                 const re_pe_t *pe, re_arena_t *a, const re_func_t *fn, bool into) {
     re_vec_t idx;
     size_t n, i;
     re_vec_init(&idx, sizeof(uint32_t));
-    n = into ? re_xref_into(xs, a, va, size, 64, &idx) : re_xref_out_of(xs, a, va, size, 64, &idx);
+    n = into ? re_callers_of(xs, scan, pe, a, fn, kMaxEdges, &idx)
+             : re_callees_of(xs, scan, pe, a, fn, kMaxEdges, &idx);
     re_jw_key(w, key);
     re_jw_arr(w);
-    for (i = 0; i < n; i++) {
+    for (i = 0; i < RE_VEC_LEN(&idx); i++) {
         const re_xref_t *x = RE_VEC_PTR(&xs->fwd, re_xref_t, *RE_VEC_PTR(&idx, uint32_t, i));
         re_jw_obj(w);
         re_jw_khex(w, "from", x->from, 16);
         re_jw_khex(w, "to", x->to, 16);
+        re_jw_kcstr(w, "kind", ref_kind(x->kind));
         if (x->name.n)
             re_jw_kstr(w, "name", x->name);
+        other_end(w, scan, pe, into ? x->from : x->to);
         re_jw_obj_end(w);
     }
     re_jw_arr_end(w);
+    re_jw_ku64(w, "total", n);
+    re_jw_kbool(w, "truncated", n > RE_VEC_LEN(&idx));
 }
 
 int call_edges(re_ctx_t *ctx, const char *path, int argc, char **argv, bool callers) {
@@ -119,12 +142,11 @@ int call_edges(re_ctx_t *ctx, const char *path, int argc, char **argv, bool call
     re_xrefset_t xs;
     const re_func_t *fn = NULL;
     re_jw_t w;
-    if (!load_fn(ctx, path, argc, argv, false, &f, &pe, &code, &scan, &fn))
+    if (!load_fn(ctx, path, argc, argv, false, &f, &pe, &code, &scan, &xs, &fn))
         return re_err_exit_code(ctx->err->code);
-    re_xref_build(&code, &scan, &pe, ctx->arena, &xs);
     begin_out(ctx, &w, callers ? "get_callers" : "get_callees");
     emit_func(&w, fn);
-    write_edges(&w, callers ? "callers" : "callees", &xs, ctx->arena, fn->va, fn->size, callers);
+    write_edges(&w, callers ? "callers" : "callees", &xs, &scan, &pe, ctx->arena, fn, callers);
     end_out(ctx, &w);
     re_file_close(&f);
     return 0;
@@ -198,7 +220,7 @@ int one_fn(re_ctx_t *ctx, const char *path, int argc, char **argv, bool by_name,
     re_fscan_t scan;
     const re_func_t *fn = NULL;
     re_jw_t w;
-    if (!load_fn(ctx, path, argc, argv, by_name, &f, &pe, &code, &scan, &fn))
+    if (!load_fn(ctx, path, argc, argv, by_name, &f, &pe, &code, &scan, NULL, &fn))
         return re_err_exit_code(ctx->err->code);
     begin_out(ctx, &w, tool);
     emit_func(&w, fn);
@@ -337,7 +359,7 @@ extern "C" int re_cmd_get_stack_frame_variables(re_ctx_t *ctx, const char *path,
     const re_func_t *fn = NULL;
     re_jw_t w;
     size_t i;
-    if (!load_fn(ctx, path, argc, argv, false, &f, &pe, &code, &scan, &fn))
+    if (!load_fn(ctx, path, argc, argv, false, &f, &pe, &code, &scan, NULL, &fn))
         return re_err_exit_code(ctx->err->code);
     re_stack_analyze_abi(&code, fn, ctx->arena, RE_CC_MS64, &st);
     re_stack_apply_image(&st, &pe);

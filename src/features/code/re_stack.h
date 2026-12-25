@@ -18,11 +18,16 @@ extern "C" {
 #include "utils/mem/re_arena.h"
 #include "utils/mem/re_vec.h"
 
-// The two conventions that matter for the architectures in scope. Everything else
-// is reported as unknown rather than forced into one of them.
+// The conventions that matter for the architectures in scope. Everything else is
+// reported as unknown rather than forced into one of them.
 #define RE_CC_UNKNOWN 0u
 #define RE_CC_MS64 1u // Windows: rcx, rdx, r8, r9
 #define RE_CC_SYSV 2u // SysV: rdi, rsi, rdx, rcx, r8, r9
+// 32-bit x86, where each function has its own: see x86/re_conv32.h.
+#define RE_CC_CDECL 3u    // all on the stack, removed by the caller
+#define RE_CC_STDCALL 4u  // all on the stack, removed by the function
+#define RE_CC_FASTCALL 5u // ecx, edx, then the stack, removed by the function
+#define RE_CC_THISCALL 6u // ecx, then the stack, removed by the function
 
 #define RE_CC_MAX_ARGS 6
 // How many distinct stack displacements a function may touch. A bound, so a
@@ -53,7 +58,8 @@ typedef struct {
 // prologue and an argument scan, and it stops at the first address it cannot
 // decode rather than guessing past the end. abi of RE_CC_UNKNOWN keeps the old
 // per-function scorer; RE_CC_MS64 or RE_CC_SYSV counts parameters only in that
-// convention (the image decides; see re_stack_abi_of).
+// convention (the image decides; see re_stack_abi_of). In 32-bit code abi is ignored,
+// because there the function decides and not the image.
 void re_stack_analyze(re_code_t *c, const re_func_t *f, re_arena_t *a, re_stack_t *out);
 void re_stack_analyze_abi(re_code_t *c, const re_func_t *f, re_arena_t *a, uint8_t abi,
                           re_stack_t *out);

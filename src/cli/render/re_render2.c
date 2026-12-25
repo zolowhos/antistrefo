@@ -6,14 +6,17 @@
 #include "cli/render/re_render2.h"
 
 #include "features/code/re_func.h"
+#include "features/code/re_jtable.h"
+#include "features/code/re_xref.h"
 #include "features/data/re_regions.h"
-#include "features/dec/re_cfg.h"
 #include "utils/mem/re_vec.h"
 #include "utils/sys/re_path.h"
 #include "utils/text/re_strbuf.h"
 #include "utils/tui/re_tui.h"
 #include "cli/cmds/re_prep.h"
 #include "cli/render/re_report.h"
+
+#include <string.h>
 
 // Defined below, used above: the successor column is part of the block table.
 static const char *successors(re_report_t *r, const re_cfg_t *g, size_t from);
@@ -43,14 +46,19 @@ static const re_func_t *cfg_subject(re_ctx_t *ctx, const re_fscan_t *scan, const
 // The block table itself. The terminator column is the reason this table is worth
 // printing: a reader scanning the graph wants to know why each block stops before
 // they want to know how big it was.
-static void cfg_table(re_report_t *r, const re_cfg_t *g) {
+static void cfg_table(re_report_t *r, const re_ctx_t *ctx, const re_cfg_t *g) {
     re_table_t tt;
     static const size_t kWidths[7] = {5, 16, 7, 7, 10, 12, 0};
     const char *cols[7] = {"blk", "va", "size", "insns", "term", "succ", ""};
     const char *cells[7];
+    size_t from, to;
+    if (re_ctx_window(ctx, RE_VEC_LEN(&g->blocks), &from, &to))
+        re_report_note(r, RE_ST_NONE,
+                       re_report_tmp(r, "%zu of %zu blocks shown, from block %zu", to - from,
+                                     RE_VEC_LEN(&g->blocks), from));
     re_table_begin(&tt, r, "Basic blocks", kWidths, 7);
     re_table_head(&tt, cols);
-    for (size_t i = 0; i < RE_VEC_LEN(&g->blocks); i++) {
+    for (size_t i = from; i < to; i++) {
         const re_cfg_block_t *b = RE_VEC_PTR(&g->blocks, re_cfg_block_t, i);
         cells[0] = re_report_tmp(r, "%zu", i);
         cells[1] = re_report_tmp(r, "0x%llx", (unsigned long long)b->va);
@@ -62,6 +70,23 @@ static void cfg_table(re_report_t *r, const re_cfg_t *g) {
         re_table_row(&tt, cells);
     }
     re_table_end(&tt);
+}
+
+bool re_cfg_of(re_ctx_t *ctx, re_code_t *code, const re_fscan_t *scan, const re_func_t *fn,
+               re_cfg_t *out) {
+    re_xrefset_t xs;
+    re_vec_t tables;
+    re_decomp_t d;
+    re_xref_build_image(code, scan, code->image, ctx->arena, &xs);
+    re_vec_init(&tables, sizeof(re_jtable_t));
+    re_jtable_scan(code, scan, ctx->arena, &tables);
+    memset(&d, 0, sizeof(d));
+    d.code = code;
+    d.scan = scan;
+    d.xrefs = &xs;
+    d.jtables = &tables;
+    d.arena = ctx->arena;
+    return re_cfg_build(&d, fn, out);
 }
 
 int re_render_cfg(re_ctx_t *ctx, const char *path, const char *addr) {
@@ -78,12 +103,13 @@ int re_render_cfg(re_ctx_t *ctx, const char *path, const char *addr) {
     if (!re_prepare(ctx, path, &f, &pe, &code))
         return re_err_exit_code(ctx->err->code);
     re_func_scan(&code, ctx->arena, &scan);
+    re_prep_names(ctx, path, NULL, &code, &scan, NULL);
     fn = cfg_subject(ctx, &scan, &pe, addr);
     if (!fn) {
         re_file_close(&f);
         return re_err_exit_code(ctx->err->code);
     }
-    bool ok = re_cfg_build(&code, fn, &g, ctx->arena);
+    bool ok = re_cfg_of(ctx, &code, &scan, fn, &g);
     re_report_open(&r, ctx->arena, ctx, tabs, 1);
     re_strbuf_init(&subj, ctx->arena);
     re_strbuf_init(&sum, ctx->arena);
@@ -104,23 +130,24 @@ int re_render_cfg(re_ctx_t *ctx, const char *path, const char *addr) {
                                      "%u block terminators unclassified, %u unresolved "
                                      "edges%s",
                                      g.n_unknown, g.n_unresolved,
-                                     g.truncated ? ", graph truncated at the block cap" : ""));
-    cfg_table(&r, &g);
+                                     g.truncated ? ", function cut short by the scan" : ""));
+    cfg_table(&r, ctx, &g);
     re_report_end(&r);
     re_file_close(&f);
     return 0;
 }
 
-// The successors of one block, as short arrows. A tail call has no destination inside
-// the function, so it prints as an arrow to nowhere rather than as a missing index.
+// The successors of one block, as short arrows: T taken, F fall, C a switch case. A tail
+// call has no destination inside the function, so it prints as an arrow to nowhere
+// rather than as a missing index.
 static const char *successors(re_report_t *r, const re_cfg_t *g, size_t from) {
     re_strbuf_t sb;
     bool first = true;
     re_strbuf_init(&sb, r->scratch.arena);
-    for (size_t i = 0; i < RE_VEC_LEN(&g->edges); i++) {
+    for (size_t i = re_cfg_first_edge(g, from); i < RE_VEC_LEN(&g->edges); i++) {
         const re_cfg_edge_t *e = RE_VEC_PTR(&g->edges, re_cfg_edge_t, i);
         if (e->from != from)
-            continue;
+            break;
         if (!first)
             re_strbuf_puts(&sb, " ");
         first = false;
@@ -128,7 +155,9 @@ static const char *successors(re_report_t *r, const re_cfg_t *g, size_t from) {
             re_strbuf_puts(&sb, "->ext");
             continue;
         }
-        re_strbuf_putc(&sb, e->kind == RE_CFG_EDGE_TAKEN ? 'T' : 'F');
+        re_strbuf_putc(&sb, e->kind == RE_CFG_EDGE_TAKEN  ? 'T'
+                            : e->kind == RE_CFG_EDGE_CASE ? 'C'
+                                                          : 'F');
         re_strbuf_appendf(&sb, "%d", e->to);
     }
     if (first)

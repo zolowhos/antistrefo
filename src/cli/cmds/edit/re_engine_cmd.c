@@ -21,6 +21,14 @@
 
 #include <string.h>
 
+// A name this tool worked out rather than read from the image or from the reader. In a
+// lent table those are already filled in, and the image's own symbol still outranks them.
+static bool inferred(const re_func_t *f) {
+    if (re_str_eq_cstr(f->module, "alt"))
+        return false;
+    return (f->flags & RE_FUNC_FLIRT) != 0 || re_str_eq_cstr(f->module, "vtable");
+}
+
 static void name_syms(const re_image_t *im, re_fscan_t *scan) {
     size_t i;
     for (i = 0; i < RE_VEC_LEN(&im->symbols); i++) {
@@ -33,8 +41,11 @@ static void name_syms(const re_image_t *im, re_fscan_t *scan) {
         if (idx < 0)
             continue;
         f = RE_VEC_PTR(&scan->funcs, re_func_t, (size_t)idx);
-        if (f && f->va == s->va && f->name.n == 0)
-            f->name = s->name;
+        if (!f || f->va != s->va || (f->name.n && !inferred(f)))
+            continue;
+        f->name = s->name;
+        f->module = re_str("");
+        f->flags &= ~(uint32_t)RE_FUNC_FLIRT; // the first symbol here settles it
     }
 }
 
@@ -96,7 +107,7 @@ static const re_func_t *fn_at(re_ctx_t *ctx, re_code_t *code, re_fscan_t *scan, 
         if (fn && fn->va == at)
             return fn;
     }
-    fn = re_func_ensure(code, scan, ctx->arena, at);
+    fn = re_prep_own(ctx, code, scan) ? re_func_ensure(code, scan, ctx->arena, at) : NULL;
     if (fn)
         return fn;
     RE_ERR_SETF(ctx->err, RE_E_USAGE, "no function at 0x%llx", (unsigned long long)at);
@@ -123,9 +134,43 @@ static const re_func_t *pick_fn(re_ctx_t *ctx, const re_image_t *im, re_code_t *
     return NULL;
 }
 
-static void xrefs(re_code_t *code, re_fscan_t *scan, const re_image_t *im, re_arena_t *a,
-                  re_xrefset_t *xs) {
-    re_xref_build_image(code, scan, im, a, xs);
+// The image, the code map and the named function table: the lender's when there is one,
+// otherwise from the file. an is NULL in the second case.
+static bool load(re_ctx_t *ctx, const char *path, re_file_t *f, re_image_t *im, re_code_t *code,
+                 re_fscan_t *scan, const re_analysis_t **an) {
+    *an = ctx->lend ? re_prep_session(ctx, path) : NULL;
+    if (*an && (*an)->has_code) {
+        memset(f, 0, sizeof(*f)); // nothing of its own to close
+        f->whole = (*an)->file.whole;
+        *im = (*an)->image;
+        *code = (*an)->code;
+        *scan = (*an)->scan;
+        if (RE_VEC_LEN(&im->symbols) && re_prep_own(ctx, code, scan))
+            name_syms(im, scan);
+        return true;
+    }
+    *an = NULL;
+    if (!bind_code(ctx, path, f, im, code))
+        return false;
+    re_func_scan(code, ctx->arena, scan);
+    name_syms(im, scan);
+    // User renames in the .alt sidecar outrank the image's own symbol names.
+    re_prep_names(ctx, path, NULL, code, scan, NULL);
+    return true;
+}
+
+// The reference index and the jump tables. The lender's cover its own functions only, so
+// a function recovered for this one request needs both built again with it included.
+static void references(re_ctx_t *ctx, const re_analysis_t *an, re_code_t *code, re_fscan_t *scan,
+                       const re_image_t *im, re_xrefset_t *xs, re_vec_t *tables) {
+    if (an && RE_VEC_LEN(&scan->funcs) == RE_VEC_LEN(&an->scan.funcs)) {
+        *xs = an->xs;
+        *tables = an->jtables;
+        return;
+    }
+    re_xref_build_image(code, scan, im, ctx->arena, xs);
+    re_vec_init(tables, sizeof(re_jtable_t));
+    re_jtable_scan(code, scan, ctx->arena, tables);
 }
 
 static void write_slots(re_jw_t *w, const re_stack_t *st) {
@@ -174,36 +219,31 @@ int re_cmd_decompile_new(re_ctx_t *ctx, const char *path, int argc, char **argv)
     re_fscan_t scan;
     re_xrefset_t xs;
     re_stack_t st;
-    re_vec_t tables;
+    re_vec_t tables, known;
     re_decomp_t d;
     re_strbuf_t text;
+    const re_analysis_t *an;
     const re_func_t *fn;
-    const re_pe_t *pe;
     bool ok;
     if (!path) {
         RE_ERR_SET(ctx->err, RE_E_USAGE, "decompile needs a file");
         return re_err_exit_code(RE_E_USAGE);
     }
-    if (!bind_code(ctx, path, &f, &im, &code))
+    if (!load(ctx, path, &f, &im, &code, &scan, &an))
         return re_err_exit_code(ctx->err->code);
-    re_func_scan(&code, ctx->arena, &scan);
-    name_syms(&im, &scan);
-    // User renames in the .alt sidecar outrank the image's own symbol names.
-    re_prep_names(ctx, path, NULL, &code, &scan, NULL);
     fn = pick_fn(ctx, &im, &code, &scan, re_cmd_positional(argc, argv, 1));
     if (!fn) {
         re_file_close(&f);
         return re_err_exit_code(ctx->err->code);
     }
-    pe = re_image_pe(&im);
-    xrefs(&code, &scan, &im, ctx->arena, &xs);
+    references(ctx, an, &code, &scan, &im, &xs, &tables);
     re_stack_analyze_abi(&code, fn, ctx->arena, re_stack_abi_of(&im), &st);
-    re_stack_apply_image(&st, pe);
-    re_vec_init(&tables, sizeof(re_jtable_t));
-    re_jtable_scan(&code, &scan, ctx->arena, &tables);
+    re_stack_apply_image(&st, re_image_pe(&im));
     memset(&d, 0, sizeof(d));
     d.code = &code;
     d.jtables = &tables;
+    re_algo_tables(code.image, ctx->arena, &known);
+    d.tables = &known;
     d.xrefs = &xs;
     d.arena = ctx->arena;
     d.scan = &scan;

@@ -5,6 +5,7 @@
 // the seeding passes; the seam between them is re_func_priv.h and nothing else.
 #include "features/code/re_func_priv.h"
 
+#include "features/code/x86/re_walk32.h"
 #include "features/pe/re_pe.h"
 
 // How far the walk scans for the next decodable byte after one it cannot decode.
@@ -19,7 +20,10 @@ typedef struct {
     uint64_t hi;   // highest address walked, plus the length of what was there
     uint64_t end;  // the compiler's declared end, 0 when it declared none
     uint64_t halt; // end of the highest halting instruction seen, 0 when none
-    bool cut;      // the walk met bytes it could not explain and stopped there
+    uint64_t blo;  // the lowest and the highest address a branch names
+    uint64_t bhi;
+    bool leaves; // a jump goes through a register or an import slot
+    bool cut;    // the walk met bytes it could not explain and stopped there
 } fnwalk_t;
 
 void re_walk_push(re_arena_t *a, re_vec_t *v, uint64_t x) {
@@ -60,6 +64,7 @@ static void add_edge(walk_t *w, uint64_t from, uint64_t to, uint8_t kind, bool h
     e.to = to;
     e.kind = kind;
     e.has_to = has_to;
+    e.func = w->self;
     RE_VEC_PUSH(w->edges, w->a, e);
 }
 
@@ -114,28 +119,8 @@ static bool data_ref(const re_code_t *c, const re_insn_t *in) {
         return false; // the operand is the transfer's own target, not a data use
     if (in->has_mem)
         return true;
-    if (in->opsize == 8 && in->imm > 0xFFFF && (uint64_t)in->imm >= c->base)
-        return true;
-    return false;
-}
-
-// An instruction that stops the processor's flow without transferring anywhere.
-// 1 is a trap that a compiler also uses as padding, so the walk continues past it;
-// 2 is a halt, which by definition has no fall-through, and the block ends there.
-// Treating a halt as fall-through walked into whatever followed - the next
-// function's bytes, or a jump table - and then reported those as this function's.
-static uint8_t halt_kind(const re_insn_t *in) {
-    switch (in->insn_id) {
-        case 0x00CCu: // int3
-            return 1;
-        case 0x010Bu: // ud2
-        case 0x01FFu: // ud0
-        case 0x01B9u: // ud1
-        case 0x00F4u: // hlt
-            return 2;
-        default:
-            return 0;
-    }
+    // A file linked at zero is moved when loaded, so a plain number in it is never an address.
+    return c->base && in->opsize == 8 && in->imm > 0xFFFF && (uint64_t)in->imm >= c->base;
 }
 
 // The address the compiler declared as this function's end, or 0 when nothing
@@ -213,12 +198,41 @@ static bool other_unwind(const walk_t *w, const re_func_t *f, uint64_t target) {
            w->code->base + re_pe_unwind_fn_begin(&u) != f->va;
 }
 
+// A jump that stays inside the extent a Linux file records for this function is no tail
+// call. It matters where the walk stopped at its limit and the target was never reached.
+static bool own_bound(const re_code_t *c, const re_func_t *f, uint64_t target) {
+    re_image_bound_t b;
+    return !re_code_pe(c) && target != f->va && re_image_bound_covering(c->image, target, &b) &&
+           b.va == f->va;
+}
+
+// An unresolved transfer is still a fact about the function: a call through a register
+// cannot be resolved, and an indirect jump is a dispatch. Both are recorded so the report
+// can say so out loud.
+static void open_edge(walk_t *w, const re_insn_t *in, re_func_t *f, uint8_t kind) {
+    add_edge(w, in->addr, 0, kind, false);
+    f->open_edges++;
+    if (in->is_call) {
+        f->n_calls++;
+        return;
+    }
+    f->n_jumps++;
+    f->flags |= RE_FUNC_JTABLE;
+    if (!f->dispatch)
+        f->dispatch = in->addr;
+}
+
 static void take_edge(walk_t *w, const re_insn_t *in, re_func_t *f) {
     uint8_t kind = RE_EDGE_NONE;
     uint64_t target = in->has_target ? in->target : (in->has_mem ? in->mem : 0);
     bool have = in->has_target || in->has_mem;
-    if (data_ref(w->code, in))
+    if (w->x86) {
+        uint64_t refs[RE_X86_REFS];
+        for (unsigned i = re_x86_refs(w, in, refs); i-- > 0;)
+            add_edge(w, in->addr, refs[i], RE_EDGE_DATA, true);
+    } else if (data_ref(w->code, in)) {
         add_edge(w, in->addr, in->has_mem ? in->mem : (uint64_t)in->imm, RE_EDGE_DATA, true);
+    }
     if (in->is_call)
         kind = RE_EDGE_CALL;
     else if (in->is_branch)
@@ -226,19 +240,7 @@ static void take_edge(walk_t *w, const re_insn_t *in, re_func_t *f) {
     if (kind == RE_EDGE_NONE)
         return;
     if (!have) {
-        // An unresolved transfer is still a fact about the function: a call
-        // through a register cannot be resolved, and an indirect jump is a
-        // dispatch. Both are recorded so the report can say so out loud.
-        add_edge(w, in->addr, 0, kind, false);
-        f->open_edges++;
-        if (in->is_call)
-            f->n_calls++;
-        else {
-            f->n_jumps++;
-            f->flags |= RE_FUNC_JTABLE;
-            if (!f->dispatch)
-                f->dispatch = in->addr;
-        }
+        open_edge(w, in, f, kind);
         return;
     }
     add_edge(w, in->addr, target, kind, true);
@@ -253,7 +255,11 @@ static void take_edge(walk_t *w, const re_insn_t *in, re_func_t *f) {
             f->flags |= RE_FUNC_EXTERNAL;
         return;
     }
-    if (in->is_call || !in->is_conditional) {
+    if (w->x86 && !in->is_call && target > f->va) {
+        re_x86_later(w, in, target);
+        return;
+    }
+    if (in->is_call || (!in->is_conditional && !own_bound(w->code, f, target))) {
         re_walk_queue(w, target);
         return;
     }
@@ -280,6 +286,9 @@ static void start_func(fnwalk_t *s, walk_t *w, uint64_t start, re_func_t *f) {
     s->cursor = 0;
     s->hi = start;
     s->halt = 0;
+    s->blo = start;
+    s->bhi = start;
+    s->leaves = false;
     s->cut = false;
     // Clear length only: keep the buffer so the next function does not pay for
     // another grow-array abandoned in the arena.
@@ -289,6 +298,7 @@ static void start_func(fnwalk_t *s, walk_t *w, uint64_t start, re_func_t *f) {
     f->va = start;
     f->dispatch = 0;
     f->rva = (uint32_t)(start - w->code->base);
+    w->self = f->rva;
     f->n_insns = 0;
     f->n_calls = 0;
     f->n_jumps = 0;
@@ -361,8 +371,19 @@ static bool next_is_foreign(const re_code_t *c, uint64_t next, uint64_t self) {
     return re_image_bound_covering(c->image, next, &b) && b.va == next;
 }
 
+// Where the body's branches go, to be held against its extent once that is known.
+static void note_branch(fnwalk_t *s, const re_insn_t *in) {
+    if (!in->is_branch || in->is_call)
+        return;
+    if (!in->has_target)
+        s->leaves = true;
+    else if (in->target < s->blo)
+        s->blo = in->target;
+    else if (in->target > s->bhi)
+        s->bhi = in->target;
+}
+
 static void flow_insn(walk_t *w, fnwalk_t *s, re_func_t *f, const re_insn_t *in) {
-    uint8_t halt;
     uint64_t next = in->addr + in->size;
     if (flow_trick(w, f, in))
         return;
@@ -370,16 +391,20 @@ static void flow_insn(walk_t *w, fnwalk_t *s, re_func_t *f, const re_insn_t *in)
         return;
     if (in->is_return)
         f->flags |= RE_FUNC_RET;
-    halt = halt_kind(in);
-    if (halt)
+    // A trap is also padding, so the walk goes on past one; a stop ends the block.
+    if (in->halt)
         s->halt = next;
+    note_branch(s, in);
     take_edge(w, in, f);
+    if (w->x86 &&
+        ((in->is_branch && !in->has_target && re_x86_switch(w, in)) || re_x86_stops(w, f, in)))
+        return;
     // A declared end beats the first ret. The bytes after it belong to this
     // function until the compiler's end, and stopping here is how a filter
     // that has its own unwind entry gets merged into the parent.
-    if (s->end && next < s->end && halt != 2u)
+    if (s->end && next < s->end && in->halt != RE_HALT_STOP)
         enqueue_block(w, next);
-    else if (!in->is_return && halt != 2u && !(in->is_branch && !in->is_conditional))
+    else if (!in->is_return && in->halt != RE_HALT_STOP && !(in->is_branch && !in->is_conditional))
         enqueue_block(w, next);
 }
 
@@ -431,6 +456,7 @@ static bool over_limits(const walk_t *w, const re_func_t *f) {
 // What the record says once the walk is over: its extent, whether it was cut short,
 // whether it is a thunk, and whether it can return at all.
 static void finish_func(walk_t *w, fnwalk_t *s, re_func_t *f) {
+    uint64_t end = s->end > s->hi ? s->end : s->hi;
     f->size = (uint32_t)(s->hi - f->va);
     // Truncation is the instruction ceiling and nothing else. Stopping with blocks
     // pending because they lie past the declared end is the walk having finished
@@ -446,9 +472,10 @@ static void finish_func(walk_t *w, fnwalk_t *s, re_func_t *f) {
     if (f->n_insns <= 2 && f->n_jumps >= 1)
         f->flags |= RE_FUNC_THUNK;
     // The body ends on a halting instruction, no path returned, and the walk ended
-    // on its own rather than by running into bytes it could not explain. A tail
-    // call is deliberately not enough: it returns whatever it called.
-    if (s->halt && s->halt == s->hi && !s->cut &&
+    // on its own rather than by running into bytes it could not explain. A branch out
+    // of the body is a way back to the caller, because whatever it reaches can return,
+    // and the padding after a tail call is a halting instruction too.
+    if (s->halt && s->halt == s->hi && !s->cut && !s->leaves && s->blo >= f->va && s->bhi < end &&
         !(f->flags & (RE_FUNC_RET | RE_FUNC_TRUNC | RE_FUNC_JTABLE)))
         f->flags |= RE_FUNC_NORETURN;
     re_vec_clear(&w->blocks);
@@ -458,10 +485,12 @@ void re_walk_func(walk_t *w, uint64_t start, re_func_t *f) {
     fnwalk_t s;
     start_func(&s, w, start, f);
     w->decodes = 0;
-    while (s.cursor < RE_VEC_LEN(&w->blocks) && !over_limits(w, f)) {
-        uint64_t va = *(const uint64_t *)RE_VEC_PTR(&w->blocks, uint64_t, s.cursor);
-        s.cursor++;
-        walk_block(w, &s, f, va);
-    }
+    do {
+        while (s.cursor < RE_VEC_LEN(&w->blocks) && !over_limits(w, f)) {
+            uint64_t va = *(const uint64_t *)RE_VEC_PTR(&w->blocks, uint64_t, s.cursor);
+            s.cursor++;
+            walk_block(w, &s, f, va);
+        }
+    } while (w->x86 && re_x86_settle(w, s.hi) && !over_limits(w, f));
     finish_func(w, &s, f);
 }

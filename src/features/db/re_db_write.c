@@ -101,6 +101,7 @@ static void write_edges(dbw_t *w, const re_vec_t *v) {
         re_wr64(r + 8, e->to);
         r[16] = e->kind;
         r[17] = e->has_to ? 1u : 0u;
+        re_wr32(r + 20, e->func);
         put(w, r, sizeof(r));
     }
     end_sec(w, RE_DBS_EDGES, RE_DB_EDGE_REC, RE_VEC_LEN(v));

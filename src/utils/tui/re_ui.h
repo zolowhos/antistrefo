@@ -13,9 +13,9 @@ extern "C" {
 
 #include "utils/tui/re_screen.h"
 
-// How many controls one screen binds. Past this a bind fails rather than growing,
-// because a frame that needs more has already stopped being readable.
-#define RE_UI_MAX 64u
+// How many controls one screen binds: one for every id a zone can have, so a control that
+// was given a zone can always be bound to it.
+#define RE_UI_MAX 256u
 
 // The three things a pointer does. A click is a down and an up on the same zone,
 // so a drag that leaves the control does not activate it.

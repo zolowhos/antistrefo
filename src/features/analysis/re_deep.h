@@ -36,14 +36,16 @@ static inline uint64_t re_deep_done(int64_t p) {
 
 typedef struct {
     re_atomic_t progress;
-    re_atomic_t cancel; // nonzero stops the run at the next phase boundary
+    re_atomic_t cancel; // nonzero stops the run at the next phase or decompiled function
 } re_deep_ctrl_t;
 
 // Run every pass at deep limits into out, which must be opened on its own arena, and
 // write "<binary>.asdb" beside the binary. False when the file is not a binary this
 // build decodes, or when the database could not be written; a memory ceiling stops the
-// run early with the database marked incomplete and still returns true. ctrl may be
-// NULL. The renames in an existing .alt are imported into the database.
+// run early with the database marked incomplete and still returns true. A cancelled run
+// writes nothing, because a partial database is never attached and decompiling every
+// function to produce one would hold up whoever asked it to stop. ctrl may be NULL. The
+// renames in an existing .alt are imported into the database.
 bool re_deep_run(re_analysis_t *out, re_deep_ctrl_t *ctrl);
 
 // Attach a valid .asdb to an open entry-tier context: load its results, mark every

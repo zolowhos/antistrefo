@@ -1,6 +1,6 @@
 // re_seeds.c - the starts a walk from the entry point never reaches.
 // Module: feature (C11).
-// Owns: the import thunk scan, the TLS callback list, driver naming, data pointers.
+// Owns: import thunks, TLS callbacks, driver naming, data pointers, the export table's bytes.
 // Depends: re_seeds.h. Every seed is bytes or a table the image states, so a seed
 // that turns out not to be a function is discarded by the walk rather than reported.
 #include "features/code/re_seeds.h"
@@ -45,6 +45,7 @@ static const char *const kIrpNames[] = {
 #define RE_IRP_LAST (RE_IRP_SLOTS - 1)
 
 #define RE_TLS_CALLBACK_MAX 64u
+#define RE_EXPORT_MAX 0x10000u // an ordinal has sixteen bits
 
 static void add_seed(re_arena_t *a, re_vec_t *out, uint64_t va, re_str_t name, const char *module) {
     re_seed_t s;
@@ -56,17 +57,17 @@ static void add_seed(re_arena_t *a, re_vec_t *out, uint64_t va, re_str_t name, c
     RE_VEC_PUSH(out, a, s);
 }
 
-// One 64-bit value at a file offset, or false when it lies outside the file. The
-// reads here are over data sections, so they go through the file span rather than
-// through the code map, which only answers for executable bytes.
-static bool rd64(re_span_t img, uint64_t off, uint64_t *out) {
-    const uint8_t *p;
-    if (off + 8u > img.n)
+// One address at a file offset, four bytes of it in a 32-bit image, or false when it lies
+// outside the file. The reads here are over data sections, so they go through the file
+// span rather than through the code map, which only answers for executable bytes.
+static bool rd_addr(const re_pe_t *pe, uint64_t off, uint64_t *out) {
+    uint32_t n = pe->pe32plus ? 8u : 4u;
+    uint64_t v = 0;
+    if (off + n > pe->img.n)
         return false;
-    p = (const uint8_t *)img.p + off;
-    *out = (uint64_t)p[0] | ((uint64_t)p[1] << 8) | ((uint64_t)p[2] << 16) |
-           ((uint64_t)p[3] << 24) | ((uint64_t)p[4] << 32) | ((uint64_t)p[5] << 40) |
-           ((uint64_t)p[6] << 48) | ((uint64_t)p[7] << 56);
+    for (uint32_t i = 0; i < n; i++)
+        v |= (uint64_t)pe->img.p[off + i] << (8u * i);
+    *out = v;
     return true;
 }
 
@@ -134,11 +135,13 @@ static re_str_t thunk_name(re_arena_t *a, re_str_t sym) {
     return re_strn(re_arena_strndup(a, sb.p, sb.len), sb.len);
 }
 
-// A thunk is a jump through an import slot: FF 25 with a RIP relative displacement,
-// six bytes on x86-64. The scan is a byte pattern rather than a decode because it
-// must work on bytes no walk has reached, and the slot decides whether it is a thunk
-// at all: a stray FF 25 resolves to something that is not an IAT slot and is dropped.
+// A thunk is a jump through an import slot: FF 25, then the slot's address in 32-bit code
+// and its distance from the next instruction in 64-bit code, six bytes in both. The scan is
+// a byte pattern rather than a decode because it must work on bytes no walk has reached,
+// and the slot decides whether it is a thunk at all: a stray FF 25 resolves to something
+// that is not an IAT slot and is dropped.
 static void seed_thunks(const re_code_t *code, re_arena_t *a, const re_vec_t *iat, re_vec_t *out) {
+    bool wide = re_code_pe(code) && re_code_pe(code)->pe32plus;
     uint64_t va = 0;
     uint64_t len = 0;
     for (uint16_t r = 0; re_code_range(code, r, &va, &len); r++) {
@@ -152,7 +155,7 @@ static void seed_thunks(const re_code_t *code, re_arena_t *a, const re_vec_t *ia
                 continue;
             disp = (int32_t)((uint32_t)b.p[2] | ((uint32_t)b.p[3] << 8) | ((uint32_t)b.p[4] << 16) |
                              ((uint32_t)b.p[5] << 24));
-            slot = find_slot(iat, va + off + 6u + (uint64_t)(int64_t)disp);
+            slot = find_slot(iat, wide ? va + off + 6u + (uint64_t)(int64_t)disp : (uint32_t)disp);
             if (!slot)
                 continue;
             add_seed(a, out, va + off, thunk_name(a, slot->name), RE_SEED_MODULE_IMPORT);
@@ -173,14 +176,14 @@ static void seed_tls(const re_pe_t *pe, const re_code_t *code, re_arena_t *a, re
         return;
     if (!re_pe_rva2off(pe, pe->dd_rva[RE_PE_DD_TLS], &dir_off))
         return;
-    if (!rd64(pe->img, dir_off + field, &at) || at <= pe->image_base)
+    if (!rd_addr(pe, dir_off + field, &at) || at <= pe->image_base)
         return;
     if (!re_pe_rva2off(pe, (uint32_t)(at - pe->image_base), &at))
         return;
     for (uint32_t i = 0; i < RE_TLS_CALLBACK_MAX; i++) {
         uint64_t cb = 0;
         re_strbuf_t sb;
-        if (!rd64(pe->img, at + i * 8u, &cb) || cb == 0)
+        if (!rd_addr(pe, at + i * (pe->pe32plus ? 8u : 4u), &cb) || cb == 0)
             break;
         if (cb < pe->image_base || cb - pe->image_base >= pe->size_of_image)
             continue;
@@ -191,6 +194,44 @@ static void seed_tls(const re_pe_t *pe, const re_code_t *code, re_arena_t *a, re
         add_seed(a, out, cb, re_strn(re_arena_strndup(a, sb.p, sb.len), sb.len),
                  RE_SEED_MODULE_TLS);
     }
+}
+
+static uint32_t rd32_rva(const re_pe_t *pe, uint32_t rva) {
+    uint64_t off = 0;
+    const uint8_t *p;
+    if (!re_pe_rva2off(pe, rva, &off) || off + 4u > pe->img.n)
+        return 0;
+    p = pe->img.p + off;
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+// The text at rva with its end, when all of it lies in the directory.
+static void cover_text(const re_pe_t *pe, re_code_t *code, uint32_t rva) {
+    size_t n = re_pe_export_forwarder(pe, rva).n;
+    if (n)
+        re_code_mark(code, pe->image_base + rva, n + 1u);
+}
+
+void re_seed_cover_exports(const re_pe_t *pe, re_code_t *code) {
+    uint32_t ed = pe->dd_rva[RE_PE_DD_EXPORT];
+    uint32_t n_funcs, n_names, funcs, names;
+    if (pe->n_dirs <= RE_PE_DD_EXPORT || !ed || !re_code_in_code(code, pe->image_base + ed))
+        return;
+    n_funcs = rd32_rva(pe, ed + 20u);
+    n_names = rd32_rva(pe, ed + 24u);
+    funcs = rd32_rva(pe, ed + 28u);
+    names = rd32_rva(pe, ed + 32u);
+    if (n_funcs > RE_EXPORT_MAX || n_names > RE_EXPORT_MAX)
+        return;
+    re_code_mark(code, pe->image_base + ed, 40u);
+    cover_text(pe, code, rd32_rva(pe, ed + 12u)); // the name of the file
+    re_code_mark(code, pe->image_base + funcs, (size_t)n_funcs * 4u);
+    re_code_mark(code, pe->image_base + names, (size_t)n_names * 4u);
+    re_code_mark(code, pe->image_base + rd32_rva(pe, ed + 36u), (size_t)n_names * 2u);
+    for (uint32_t i = 0; i < n_funcs; i++)
+        cover_text(pe, code, rd32_rva(pe, funcs + i * 4u));
+    for (uint32_t i = 0; i < n_names; i++)
+        cover_text(pe, code, rd32_rva(pe, names + i * 4u));
 }
 
 // The entry point of a driver. A native image with no exports is a driver, and the
@@ -221,7 +262,7 @@ static void seed_pointers(const re_pe_t *pe, const re_code_t *code, re_arena_t *
         for (uint64_t off = s->rptr; off + 8u <= end; off += 8u) {
             uint64_t v = 0;
             re_insn_t in;
-            if (!rd64(pe->img, off, &v))
+            if (!rd_addr(pe, off, &v))
                 break;
             if (v < pe->image_base || v - pe->image_base >= pe->size_of_image)
                 continue;
@@ -241,7 +282,8 @@ void re_seed_collect(const re_pe_t *pe, const re_code_t *code, re_arena_t *a, re
     seed_thunks(code, a, &iat, out);
     seed_tls(pe, code, a, out);
     seed_driver(pe, a, out);
-    seed_pointers(pe, code, a, out);
+    if (pe->pe32plus) // 32-bit pointers wait until the calls are walked: see re_walk32.h
+        seed_pointers(pe, code, a, out);
     re_vec_truncate(&iat, 0);
 }
 

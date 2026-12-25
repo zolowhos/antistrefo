@@ -151,6 +151,13 @@ void re_rd_fixed_str(re_span_t s, uint64_t off, size_t width, re_span_t *out);
 // and never trusts a length from the file itself.
 re_err_code_t re_file_open(const char *path, re_arena_t *a, re_file_t *out);
 void re_file_close(re_file_t *f);
+
+// Trade the mapping for a private copy in the arena, so nothing keeps the file on disk
+// busy. Mapping is the rule and this is the exception for a holder that outlives one
+// request: Windows refuses to truncate a mapped file, which is how MSVC's linker
+// rewrites its output, so a server that stayed mapped would break its user's next
+// build. False when there is no room for the copy, and the file is then still mapped.
+bool re_file_detach(re_file_t *f, re_arena_t *a);
 #ifdef __cplusplus
 }
 #endif

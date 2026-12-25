@@ -65,6 +65,41 @@ if(MSVC)
 endif()
 add_test(NAME gui_menu COMMAND re_test_gui_menu)
 
+# The interactive view without its terminal: the graph layout on its own, then every page
+# and link of the view over a small image, read off the cell grid.
+set(RE_VIEW_DIR ${CMAKE_SOURCE_DIR}/src/cli/screen)
+file(GLOB RE_VIEW_SRC CONFIGURE_DEPENDS ${RE_VIEW_DIR}/graph/*.c ${RE_VIEW_DIR}/nav/*.c
+    ${RE_VIEW_DIR}/view/*.c)
+add_executable(re_test_glayout test_glayout.c ${RE_VIEW_DIR}/graph/re_glayout.c
+    ${RE_VIEW_DIR}/graph/re_glayer.c ${RE_VIEW_DIR}/graph/re_gchan.c
+    ${RE_VIEW_DIR}/graph/re_gplace.c ${RE_VIEW_DIR}/graph/re_groute.c)
+add_executable(re_test_view test_view.c ${RE_VIEW_SRC} ${RE_VIEW_DIR}/re_gui_model.c
+    ${RE_VIEW_DIR}/re_gui_menu.c ${RE_VIEW_DIR}/re_focus.c ${RE_VIEW_DIR}/re_input.c)
+add_executable(re_test_nav test_nav.c ${RE_VIEW_DIR}/nav/re_hist.c ${RE_VIEW_DIR}/nav/re_itext.c
+    ${RE_VIEW_DIR}/nav/re_links.c ${RE_VIEW_DIR}/nav/re_ptext.c ${RE_VIEW_DIR}/nav/re_rline.c
+    ${RE_VIEW_DIR}/nav/re_target.c)
+foreach(t glayout nav view)
+    target_link_libraries(re_test_${t} PRIVATE re_core re_utils re_flags)
+    if(MSVC)
+        set_property(TARGET re_test_${t}
+            PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+        target_compile_definitions(re_test_${t} PRIVATE _CRT_SECURE_NO_WARNINGS)
+    endif()
+    add_test(NAME ${t} COMMAND re_test_${t})
+endforeach()
+
+if(RE_PYTHON)
+    add_test(NAME sigfiles COMMAND ${RE_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/sigfiles.py
+        ${CMAKE_SOURCE_DIR})
+endif()
+
+# The whole program in a pseudo console. Windows only: that is where the console is.
+if(WIN32 AND RE_PYTHON)
+    add_test(NAME gui_e2e COMMAND ${RE_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/gui_e2e.py
+        $<TARGET_FILE:antistrefo> $<TARGET_FILE:re_test_view>)
+    set_tests_properties(gui_e2e PROPERTIES TIMEOUT 180)
+endif()
+
 # The interactive front end's pure half: the event decoder, the focus order, and the
 # frame diff. The platform file is deliberately absent, because a test that needs a
 # terminal is a test that only runs on somebody's machine.
@@ -120,6 +155,12 @@ if(MSVC)
     target_compile_definitions(re_test_cfg PRIVATE _CRT_SECURE_NO_WARNINGS)
 endif()
 add_test(NAME cfg COMMAND re_test_cfg)
+add_test(NAME cfg_edges
+    COMMAND ${CMAKE_COMMAND}
+        -DANTISTREFO=$<TARGET_FILE:antistrefo>
+        -DEMITTER=$<TARGET_FILE:re_test_cfg>
+        -DWORK=${CMAKE_CURRENT_BINARY_DIR}/re_cfg_edges
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/run_cfg_edges.cmake)
 
 # The stack suite is separate because the argument inference is the one pass whose
 # failure is invisible: a wrong argument count still compiles to plausible output.
@@ -196,6 +237,28 @@ add_test(NAME mcp_ida_discrete
         -DFIXTURE=${CMAKE_CURRENT_BINARY_DIR}/mcp_ida_discrete_fixture.sys
         -DEMITTER=$<TARGET_FILE:re_test_cfg>
         -P ${CMAKE_CURRENT_SOURCE_DIR}/run_mcp_ida_discrete.cmake)
+
+# One server process answering twice about a file: the second answer comes from the
+# analysis the first one built, and a rename in between shows up in it.
+add_test(NAME mcp_reuse
+    COMMAND ${CMAKE_COMMAND}
+        -DANTISTREFO=$<TARGET_FILE:antistrefo>
+        -DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/mcp_reuse.jsonl
+        -DFIXTURE=${CMAKE_CURRENT_BINARY_DIR}/mcp_reuse_fixture.sys
+        -DEMITTER=$<TARGET_FILE:re_test_cfg>
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/run_mcp_reuse.cmake)
+
+# The analyses MCP calls share: reuse, staleness, renames, the .asdb, and threads.
+add_executable(re_test_mcp_session test_mcp_session.c
+    ${CMAKE_SOURCE_DIR}/src/mcp/session/re_mcp_session.cpp
+    ${CMAKE_SOURCE_DIR}/src/mcp/re_mcp_live.c)
+target_link_libraries(re_test_mcp_session PRIVATE re_core re_utils re_flags Threads::Threads)
+if(MSVC)
+    set_property(TARGET re_test_mcp_session
+        PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    target_compile_definitions(re_test_mcp_session PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+add_test(NAME mcp_session COMMAND re_test_mcp_session)
 
 # GUI load console line and the live context snapshot MCP agents read.
 add_executable(re_test_mcp_live test_mcp_live.c
@@ -396,6 +459,16 @@ if(MSVC)
 endif()
 add_test(NAME dc_wide COMMAND re_test_dc_wide)
 
+# A value read twice: repeated while short, a variable once repeating it would explode.
+add_executable(re_test_dc_repeat test_dc_repeat.c)
+target_link_libraries(re_test_dc_repeat PRIVATE re_core re_utils re_flags)
+if(MSVC)
+    set_property(TARGET re_test_dc_repeat
+        PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    target_compile_definitions(re_test_dc_repeat PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+add_test(NAME dc_repeat COMMAND re_test_dc_repeat)
+
 # The flow suite is separate because a transform that silently changed control
 # flow, or folded a value the machine never held, still prints plausible C.
 # Only assertions on hand built IR with known answers can tell a recovery pass
@@ -478,7 +551,7 @@ add_test(NAME flirt_names
         -DANTISTREFO=$<TARGET_FILE:antistrefo>
         -DEMITTER=$<TARGET_FILE:re_test_cfg>
         -DWORK=${CMAKE_CURRENT_BINARY_DIR}/re_flirt_fixture.sys
-        -DSIGS=${CMAKE_CURRENT_BINARY_DIR}/re_flirt_probe.sig
+        -DSIGS=${CMAKE_CURRENT_BINARY_DIR}/re_flirt_names.sig
         -P ${CMAKE_CURRENT_SOURCE_DIR}/run_flirt_names.cmake)
 
 # The recovery cases reach the report or they do not: bytes the walk could not
@@ -565,6 +638,15 @@ function(re_test name)
     endif()
     add_test(NAME ${name} COMMAND re_test_${name})
 endfunction()
+re_test(x86)
+re_test(jtable)
+re_test(callers)
+re_test(dc_byte)
+re_test(algo)
+re_test(rules)
+re_test(stub)
+set_tests_properties(stub PROPERTIES
+    ENVIRONMENT "RE_FIXTURES=${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
 re_test(ireval)
 re_test(hl)
 re_test(sum)
@@ -589,6 +671,11 @@ add_test(NAME engine_elf
     COMMAND antistrefo decompile ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/elf_syms.bin)
 set_tests_properties(engine_elf PROPERTIES
     PASS_REGULAR_EXPRESSION "\"schema\":\"antistrefo/1\".*\"engine\":\"new\"")
+# A command that cannot read a file says so instead of printing nothing.
+add_test(NAME rules_elf
+    COMMAND antistrefo rules ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/elf_syms.bin)
+set_tests_properties(rules_elf PROPERTIES
+    PASS_REGULAR_EXPRESSION "\"error\":{\"code\":\"not a recognized binary\",\"message\":\"cannot parse ")
 add_executable(re_test_large_mem test_large_mem.c)
 target_link_libraries(re_test_large_mem PRIVATE re_core re_utils re_flags)
 if(MSVC)

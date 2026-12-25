@@ -42,14 +42,21 @@ static size_t pdata_hits(const re_pe_t *pe, const re_fscan_t *scan) {
 // Edge resolution over the sample. A tail call is a resolved outcome - control
 // demonstrably left the function for a stated reason - so it is not an unresolved
 // edge; everything else with no destination is.
-static void edge_sample(re_code_t *code, const re_fscan_t *scan, const re_vec_t *jtables,
-                        re_arena_t *a, re_score_t *out) {
+static void edge_sample(re_code_t *code, const re_fscan_t *scan, const re_xrefset_t *xs,
+                        const re_vec_t *jtables, re_arena_t *a, re_score_t *out) {
+    re_decomp_t d;
     size_t n = RE_VEC_LEN(&scan->funcs);
     if (n > RE_SCORE_SAMPLE)
         n = RE_SCORE_SAMPLE;
+    memset(&d, 0, sizeof(d));
+    d.code = code;
+    d.scan = scan;
+    d.xrefs = xs;
+    d.jtables = jtables;
+    d.arena = a;
     for (size_t i = 0; i < n; i++) {
         re_cfg_t g;
-        if (!re_cfg_build(code, re_func_at(scan, i), &g, a))
+        if (!re_cfg_build(&d, re_func_at(scan, i), &g))
             continue;
         // A dispatch the scan bound to a jump table is a resolved edge, not a dead
         // end: the decompiler sees the same binding, so the scoreboard and the
@@ -164,7 +171,7 @@ void re_score_run(const re_pe_t *pe, re_code_t *code, const re_fscan_t *scan,
     out->n_funcs = RE_VEC_LEN(&scan->funcs);
     out->n_pdata = pdata_funcs(pe);
     out->n_pdata_hit = pdata_hits(pe, scan);
-    edge_sample(code, scan, jtables, a, out);
+    edge_sample(code, scan, xs, jtables, a, out);
     call_stats(xs, scan, out);
     lower_sample(code, scan, a, out);
     // Each recovered jump table is one indirect dispatch that stopped being

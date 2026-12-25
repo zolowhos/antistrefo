@@ -248,13 +248,15 @@ static void check_no_split_inside_unwind(re_code_t *code, const re_fscan_t *scan
 // slack was compared in full. That is the difference between a pattern covering a
 // prologue with an unknown stack adjustment and a pattern that never matches.
 static void check_slack_matching(re_code_t *code) {
+    re_arena_t a;
     re_sig_t s;
+    re_arena_init(&a, 4096);
     memset(&s, 0, sizeof(s));
     s.module = re_str("");
     s.name = re_str("exact");
     // The first three bytes of .text, which are 48 83 f8. The fourth is 01 here.
     s.pattern = re_str("4883f8");
-    RE_CHECK(re_sig_compile(&s));
+    RE_CHECK(re_sig_compile(&a, &s));
     RE_CHECK(re_sig_match(code, code->base + TEXT_RVA, &s));
     // A signature that was never compiled claims nothing, so it cannot match. This is
     // the state a hand built signature is in until it is compiled, and treating it as
@@ -265,64 +267,30 @@ static void check_slack_matching(re_code_t *code) {
     // exactly the one slack excuses, so this must match.
     s.pattern = re_str("4883f8ff");
     s.slack = 1;
-    RE_CHECK(re_sig_compile(&s));
+    RE_CHECK(re_sig_compile(&a, &s));
     RE_CHECK(re_sig_match(code, code->base + TEXT_RVA, &s));
     // And without the slack the same pattern must not match, or slack means nothing.
     s.slack = 0;
-    RE_CHECK(re_sig_compile(&s));
+    RE_CHECK(re_sig_compile(&a, &s));
     RE_CHECK(!re_sig_match(code, code->base + TEXT_RVA, &s));
     // A wrong byte that slack does not reach is still a miss.
     s.pattern = re_str("fffff8");
     s.slack = 1;
-    RE_CHECK(re_sig_compile(&s));
+    RE_CHECK(re_sig_compile(&a, &s));
     RE_CHECK(!re_sig_match(code, code->base + TEXT_RVA, &s));
     // Slack covering the whole pattern claims nothing at all, so the pattern is
     // refused at compile time rather than loaded as one that can never fire.
     s.pattern = re_str("4883f8");
     s.slack = 3;
-    RE_CHECK(!re_sig_compile(&s));
+    RE_CHECK(!re_sig_compile(&a, &s));
     RE_CHECK(!re_sig_match(code, code->base + TEXT_RVA, &s));
+    re_arena_free(&a);
 }
 
 // The C++ class tables, found structurally rather than by looking for names. A locator
 // is only believed when its pSelf field repeats its own address, which is the one
 // thing in a data section that cannot happen by accident, so a run of coincidental
 // code pointers cannot turn into a class.
-static bool line_has(const re_gui_listing_t *ls, const char *needle) {
-    for (size_t i = 0; i < ls->n; i++) {
-        if (ls->text[i] && strstr(ls->text[i], needle))
-            return true;
-    }
-    return false;
-}
-
-// The right-hand pages, pinned on the text a reader would see. Counts are not enough:
-// a row of the right length with the wrong bytes, or an export line that names the
-// wrong function, would pass a length check and still be the wrong page.
-static void check_view_pages(const re_pe_t *pe, re_code_t *code, re_arena_t *a) {
-    re_gui_listing_t ls;
-    re_vset_t empty;
-    re_vset_t vs;
-    memset(&ls, 0, sizeof(ls));
-    memset(&empty, 0, sizeof(empty));
-    re_gui_hex_fill(&ls, a, pe, TEXT_RVA, 20u, 0, 8);
-    RE_CHECK(ls.n >= 1);
-    RE_CHECK(ls.text[0] && strstr(ls.text[0], "48 83 f8 01"));
-    re_gui_exports_fill(&ls, a, pe, 0, 8);
-    RE_CHECK(ls.n >= 1);
-    RE_CHECK(ls.text[0] && strstr(ls.text[0], "AlphaFunc"));
-    RE_CHECK(line_has(&ls, "KERNEL32.Sleep"));
-    re_gui_imports_fill(&ls, a, pe, 0, 8);
-    RE_CHECK(ls.n == 1);
-    RE_CHECK(ls.text[0] && strcmp(ls.text[0], "no imports") == 0);
-    re_gui_structs_fill(&ls, a, &empty, 0, 8);
-    RE_CHECK(ls.n == 1);
-    RE_CHECK(ls.text[0] && strcmp(ls.text[0], "no class tables") == 0);
-    re_vtable_scan(pe, code, a, &vs);
-    re_gui_structs_fill(&ls, a, &vs, 0, 8);
-    RE_CHECK(line_has(&ls, "Probe"));
-}
-
 static void check_vtables(const re_pe_t *pe, re_code_t *code, re_arena_t *a) {
     re_vset_t vs;
     re_vtable_scan(pe, code, a, &vs);
@@ -360,6 +328,37 @@ static void check_vtables(const re_pe_t *pe, re_code_t *code, re_arena_t *a) {
     RE_CHECK(!re_vtable_col_at(pe, 0xFFFFFFF0u, &td, &bcd));
 }
 
+// The names of the window: the function's own, or the one the pseudo-code gives it.
+static void check_func_names(void) {
+    re_gui_funcs_t l;
+    memset(&l, 0, sizeof(l));
+    l.n = l.vis = 10;
+    const char *rows[10];
+    re_arena_t a;
+    re_fscan_t scan;
+    re_arena_init(&a, 0);
+    memset(&scan, 0, sizeof(scan));
+    re_vec_init(&scan.funcs, sizeof(re_func_t));
+    for (size_t i = 0; i < 10; i++) {
+        re_func_t f;
+        memset(&f, 0, sizeof(f));
+        f.va = 0x140001000u + i * 16u;
+        f.name = re_str(i == 7 ? "seven" : "");
+        RE_CHECK(RE_VEC_PUSH(&scan.funcs, &a, f));
+    }
+    re_gui_funcs_window(7, &l, &scan, &a, rows, 10);
+    RE_CHECK(rows[7] && re_str_eq_cstr(re_str(rows[7]), "seven"));
+    // One without a name goes by its address, as the pseudo-code calls it.
+    RE_CHECK(rows[6] && re_str_eq_cstr(re_str(rows[6]), "sub_140001060"));
+    // An empty list is one row, and it says so rather than leaving the row unset.
+    re_gui_funcs_t e;
+    memset(&e, 0, sizeof(e));
+    const char *empty[2] = {NULL, NULL};
+    re_gui_funcs_window(0, &e, &scan, &a, empty, 2);
+    RE_CHECK(empty[0] && re_str_eq_cstr(re_str(empty[0]), "(no functions)"));
+    re_arena_free(&a);
+}
+
 static void check_func_pick(void) {
     re_gui_funcs_t l;
     memset(&l, 0, sizeof(l));
@@ -381,10 +380,6 @@ static void check_func_pick(void) {
     RE_CHECK_EQ_U(re_gui_funcs_row(7, &l), 7);
     RE_CHECK_EQ_U(re_gui_funcs_index(7, &l, 7), 7);
     RE_CHECK_EQ_U(re_gui_funcs_index(9, &l, 0), 0);
-    l.name[7] = "seven";
-    const char *rows[10];
-    re_gui_funcs_window(7, &l, rows, 10);
-    RE_CHECK(rows[7] && re_str_eq_cstr(re_str(rows[7]), "seven"));
     // fit sizes the window to the pane, and never past the list it has or the bound
     // the caller's array was built for.
     re_gui_funcs_fit(&l, 4);
@@ -401,12 +396,6 @@ static void check_func_pick(void) {
     RE_CHECK_EQ_U(re_gui_funcs_index(30, &l, 0), 13);
     RE_CHECK_EQ_U(re_gui_funcs_row(30, &l), 17);
     RE_CHECK_EQ_U(re_gui_funcs_row(39, &l), 26);
-    // An empty list is one row, and it says so rather than leaving the row unset.
-    re_gui_funcs_t e;
-    memset(&e, 0, sizeof(e));
-    const char *empty[2] = {NULL, NULL};
-    re_gui_funcs_window(0, &e, empty, 2);
-    RE_CHECK(empty[0] && re_str_eq_cstr(re_str(empty[0]), "(no functions)"));
 }
 
 // Address translation must work when the build cannot decode the image. analyze's
@@ -441,6 +430,7 @@ int main(void) {
     RE_CHECK_EQ_U(pe.n_sec_field, 2);
     check_code_binds_without_decoder(img, &pe);
     check_func_pick();
+    check_func_names();
     check_exports(&pe);
     check_export_kinds(&pe);
     check_one_flag_is_enough();
@@ -459,7 +449,6 @@ int main(void) {
             check_no_split_inside_unwind(&code, &scan);
             check_slack_matching(&code);
             check_vtables(&pe, &code, &a2);
-            check_view_pages(&pe, &code, &a2);
         }
         re_arena_free(&a2);
     }

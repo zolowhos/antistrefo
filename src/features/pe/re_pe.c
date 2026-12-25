@@ -217,6 +217,29 @@ static re_err_code_t parse_thunks(re_span_t img, re_pe_t *pe, re_arena_t *a, uin
     return RE_OK;
 }
 
+// One module of either import directory: its name, its symbols, and where its slots are.
+static re_err_code_t add_module(re_span_t img, re_pe_t *pe, re_arena_t *a, uint32_t name_rva,
+                                uint32_t names, uint32_t slots, bool delay) {
+    re_pe_imp_t imp;
+    uint64_t noff;
+    re_span_t dll;
+    re_err_code_t e;
+    memset(&imp, 0, sizeof(imp));
+    imp.first_thunk = slots;
+    imp.delay = delay;
+    if (re_pe_rva2off(pe, name_rva, &noff) && re_rd_cstr(img, noff, 256, &dll)) {
+        imp.dll = re_strn(re_arena_strndup(a, (const char *)dll.p, dll.n), dll.n);
+    } else {
+        imp.dll = re_strn(re_arena_strdup(a, "?"), 1);
+    }
+    e = parse_thunks(img, pe, a, names ? names : slots, &imp);
+    if (e != RE_OK)
+        return e;
+    if (!RE_VEC_PUSH(&pe->imports, a, imp))
+        return fail(pe, RE_E_NOMEM, "out of arena memory walking imports");
+    return RE_OK;
+}
+
 static re_err_code_t parse_imports(re_span_t img, re_pe_t *pe, re_arena_t *a) {
     if (pe->n_dirs <= RE_PE_DD_IMPORT || pe->dd_rva[RE_PE_DD_IMPORT] == 0)
         return RE_OK;
@@ -230,22 +253,33 @@ static re_err_code_t parse_imports(re_span_t img, re_pe_t *pe, re_arena_t *a) {
             break;
         if (name_rva == 0 && ft == 0)
             break;
-        re_pe_imp_t imp;
-        imp.first_sym = 0;
-        imp.n_syms = 0;
-        imp.first_thunk = ft;
-        uint64_t noff;
-        re_span_t dll;
-        if (re_pe_rva2off(pe, name_rva, &noff) && re_rd_cstr(img, noff, 256, &dll)) {
-            imp.dll = re_strn(re_arena_strndup(a, (const char *)dll.p, dll.n), dll.n);
-        } else {
-            imp.dll = re_strn(re_arena_strdup(a, "?"), 1);
-        }
-        re_err_code_t e = parse_thunks(img, pe, a, oft ? oft : ft, &imp);
+        re_err_code_t e = add_module(img, pe, a, name_rva, oft, ft, false);
         if (e != RE_OK)
             return e;
-        if (!RE_VEC_PUSH(&pe->imports, a, imp))
-            return fail(pe, RE_E_NOMEM, "out of arena memory walking imports");
+    }
+    return RE_OK;
+}
+
+// Modules the linker binds on the first call. The program reaches them through slots of
+// their own, so without this directory every such call has no name. The form whose fields
+// are addresses rather than rvas (attribute bit 0 clear) predates 64-bit and is left out.
+static re_err_code_t parse_delay(re_span_t img, re_pe_t *pe, re_arena_t *a) {
+    uint64_t off;
+    if (pe->n_dirs <= RE_PE_DD_DELAY || pe->dd_rva[RE_PE_DD_DELAY] == 0 ||
+        !re_pe_rva2off(pe, pe->dd_rva[RE_PE_DD_DELAY], &off))
+        return RE_OK;
+    for (size_t d = 0; d < RE_PE_IMPORT_LIMIT; d++) {
+        uint64_t o = off + d * 32u;
+        uint32_t attrs = 0, name_rva = 0, slots = 0, names = 0;
+        re_err_code_t e;
+        if (!rd32(img, o, &attrs) || !rd32(img, o + 4, &name_rva) || !rd32(img, o + 12, &slots) ||
+            !rd32(img, o + 16, &names))
+            break;
+        if (name_rva == 0 || (attrs & 1u) == 0 || slots == 0 || names == 0)
+            break;
+        e = add_module(img, pe, a, name_rva, names, slots, true);
+        if (e != RE_OK)
+            return e;
     }
     return RE_OK;
 }
@@ -338,8 +372,8 @@ static uint32_t chain_root(const re_pe_t *pe, uint32_t unwind) {
 // Fold each chained entry that runs on from the function it continues into that
 // function: the entry names the function as root, and the function's own entry
 // records where the whole run ends. A chained entry anywhere else, such as a cold
-// block placed after unrelated code, is left as it was, because a function here is
-// one contiguous range and claiming the bytes between would swallow other functions.
+// block placed after unrelated code, only records whose part it is, because a function
+// here is one contiguous range and claiming the bytes between would swallow others.
 static void link_chains(re_pe_t *pe) {
     size_t n = RE_VEC_LEN(&pe->unwind), head = 0;
     if (pe->machine != RE_PE_AMD64)
@@ -353,6 +387,7 @@ static void link_chains(re_pe_t *pe) {
             h->span_end = u->end;
             continue;
         }
+        u->cold_of = root != u->begin ? root : 0u;
         head = i;
     }
 }
@@ -431,6 +466,8 @@ re_err_code_t re_pe_parse(re_span_t img, re_arena_t *a, re_pe_t *out) {
     if (e != RE_OK)
         return e;
     e = parse_imports(img, out, a);
+    if (e == RE_OK)
+        e = parse_delay(img, out, a);
     if (e != RE_OK)
         return e;
     e = parse_exports(img, out, a);

@@ -53,6 +53,7 @@ typedef enum {
     RE_DBV_SC_INDIRECT,
     RE_DBV_SC_INDIRECT_OK,
     RE_DBV_SC_SCORE, // the double's bits
+    RE_DBV_SIG_SET,  // which built in signatures named the functions
     RE_DBV_COUNT
 } re_dbv_t;
 

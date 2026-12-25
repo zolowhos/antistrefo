@@ -22,9 +22,9 @@
 Antistrefo opens a PE executable or library and shows you what it found. It has three
 faces and they are the same program:
 
-- **A full screen view** in the terminal, with a function list, a disassembly pane and a
-  pseudo-source pane. Clickable, and fully usable from the keyboard. Opening a file
-  recovers functions immediately.
+- **A full screen view** in the terminal, with a function list beside a control flow graph,
+  the listing, pseudo-source and six more pages. Every name and address in it leads
+  somewhere, by click or from the keyboard. Opening a file recovers functions immediately.
 - **Reports** on stdout, as a framed table for a person or JSON for a program.
 - **An MCP server** over stdio, so an assistant can call the same passes as tools.
 
@@ -33,6 +33,26 @@ seconds, with the same caps the reports have always used. The **deep pass** lift
 caps, reconciles the exception table, sweeps for functions nothing called, and writes a
 `<file>.asdb` sidecar next to the binary. The next open of that file loads the sidecar
 instead of scanning again, so the view, the CLI and MCP all read the same result.
+
+Functions from **known libraries get their names back**. Signatures are built in for
+
+- the C and C++ runtimes of Visual Studio 2019 to 2026 and of MinGW,
+- MinHook, Detours, PolyHook 2, DynoHook, SafetyHook, EasyHook, funchook, subhook, HookLib,
+  kiero and Blackbone,
+- OpenSSL, mbedTLS, libsodium, Crypto++, GMP, BLAKE3, tiny-AES-c and crypto-algorithms,
+- zlib, zstd, xz, 7-Zip's LZMA code, Brotli, LZ4, Snappy, bzip2, miniz, libdeflate, xxHash,
+  MurmurHash and CityHash,
+- Zydis, asmjit, Dear ImGui and Lua.
+
+System call wrappers, import stubs, thunks and the pieces of an exception handler are named
+from their own shape, and `algos` tells which ciphers, hashes and compression formats a file
+carries, whoever wrote them. `docs/flirt-signatures.md` says how often all of this is right
+and what it misses.
+
+**64-bit Linux files** open too. The view and `funcs`, `disasm`, `cfg`, `decompile`, `xrefs`,
+`jtables`, `strings`, `algos` and `analyze` work on them, with imports, strings and system
+calls named. `info`, `triage`, `sections`, `imports`, `exports`, `search` and `rules` still
+want a Windows file and say so.
 
 A result is kept whole. A pass does not drop a function, a string, an edge, or
 decompiled text because it crossed a fixed size.
@@ -54,10 +74,34 @@ Three ways in, and the first is usually what you want:
 | **Drop a file on it** | Explorer passes the path; it opens straight away |
 | **`antistrefo shell`** | A prompt, for driving the reports one at a time |
 
-Inside the view: arrows move the selection, <kbd>Tab</kbd> moves between controls,
-<kbd>Enter</kbd> opens, <kbd>←</kbd>/<kbd>→</kbd> switch panes, <kbd>q</kbd> leaves.
-If your terminal reports mouse clicks, every button and tab is clickable too. If it
-does not, nothing is lost.
+### Inside the view
+
+The first page is the **graph** of the selected function: a box per basic block, and a line
+for every way out of it. A taken branch is green, thin and leaves from a `T`; one not taken
+is red, dotted and leaves from an `F`; a jump or a switch is blue and double. Each of them
+can be told apart without colour. The other pages are pseudo-code, hex, classes, imports,
+exports, references and strings.
+
+| Key | Mouse | What it does |
+|---|---|---|
+| <kbd>Enter</kbd> | click a name or address | Follow it. A call goes to the function, a branch to its block, data to the hex page, an import to the list of its references |
+| <kbd>Esc</kbd>, <kbd>Alt</kbd>+<kbd>←</kbd> | side button, `<back>` | Back to where you came from |
+| <kbd>Ctrl</kbd>+<kbd>Enter</kbd>, <kbd>Alt</kbd>+<kbd>→</kbd> | side button, `<forward>` | Forward again |
+| <kbd>↑</kbd> <kbd>↓</kbd> <kbd>PgUp</kbd> <kbd>PgDn</kbd> <kbd>Home</kbd> <kbd>End</kbd> | click a line | Move in the list or on the page; <kbd>Tab</kbd> changes which |
+| <kbd>,</kbd> <kbd>.</kbd> | | The previous and the next link |
+| <kbd>←</kbd> <kbd>→</kbd>, <kbd>1</kbd> to <kbd>8</kbd> | click a page name | Change page |
+| <kbd>h</kbd> <kbd>j</kbd> <kbd>k</kbd> <kbd>l</kbd>, <kbd>Shift</kbd>+arrows | drag, wheel, <kbd>Shift</kbd>+wheel | Pan the graph, scroll the other pages |
+| <kbd>c</kbd> | click an edge | Centre the current block, or the one the edge leads to |
+| <kbd>Space</kbd> | | Graph or listing |
+| <kbd>g</kbd> | `<go to>` | Go to an address, an offset from the image base, or a name |
+| <kbd>/</kbd> | | Find in the list or on the page |
+| <kbd>x</kbd> | `<references>` | What refers to the thing under the cursor |
+| <kbd>m</kbd> | click a menu | Open the menus |
+| <kbd>o</kbd>, <kbd>?</kbd>, <kbd>q</kbd> | | Open another file, list the keys, leave |
+
+References, strings and switch targets need the deep pass, which runs in the background on
+the first open; until it is done those pages say so. A graph shows at most 1024 blocks, the
+ones nearest the entry, and says how many it left out. The listing has them all.
 
 ## Building
 
@@ -90,19 +134,20 @@ Every command also works as a plain command, so nothing is locked inside a sessi
 | `triage <file>` | One call ingest view: layout, imports, devices, risk, capabilities |
 | `info <file>` | Format, architecture, hashes and layout summary |
 | `sections <file>` | Section table with per section entropy |
-| `imports <file>` | Imported modules and symbols, demangled when possible |
+| `imports <file>` | Imported modules and symbols, delay-loaded ones too, demangled when possible |
 | `exports <file>` | Exported symbols, demangled when possible |
 | `strings <file>` | ASCII and UTF-16 strings, with a regex filter |
 | `search <file>` | Find text, an immediate value, or a hex pattern with wildcards. A bare pattern that cannot be hex pairs is searched as text; `text:`, `imm:` or `sym:` prefix the pattern to force a mode |
 | `funcs <file>` | Recovered functions with size, frame and call counts |
 | `xrefs <file>` | Cross references, with imports, exports and strings named |
-| `jtables <file>` | Jump tables behind an indirect branch, with case targets |
+| `jtables <file>` | The jump table behind every indirect branch, with case targets. A function can have any number |
 | `disasm <file>` | Disassemble a function or an address range |
 | `decompile <file>` | One function as C-like source, with its calls named |
-| `cfg <file>` | Control flow graph of one function: blocks, terminators, edges |
+| `cfg <file>` | Control flow graph of one function: blocks, terminators, edges. An edge is `fall`, `taken`, `tail` (leaves the function) or `case` (jump table entries). A `call` block without an edge never returns. The whole graph, unless `--limit` or `--offset` asks for a page; a page adds `shown` and `more` |
 | `regions <file>` | Classify each window as code, data, rdata or pad, with evidence |
 | `vtables <file>` | C++ class tables, named from the image's own RTTI where it has any |
 | `entropy <file>` | Windowed entropy, to locate packed or encrypted regions |
+| `algos <file> [name]` | Ciphers, hashes, checksums and compression formats, with the tables, constants or instructions that give each away and the functions that use them |
 | `rules <file>` | Capability findings, with the evidence that fired each rule |
 | `analyze <file>` | Every pass, with per pass timing and what it could not tell. Uses `<file>.asdb` when one matches this file |
 | `deep <file>` | The deep tier, in the foreground, written to `<file>.asdb` |
@@ -116,7 +161,7 @@ Every command also works as a plain command, so nothing is locked inside a sessi
 |---|---|
 | `--format json\|text` | Output shape. JSON is the default; `text` is the framed report |
 | `--no-color` | Plain output. The `NO_COLOR` convention is honoured regardless |
-| `--limit N` | Cap the rows. Default 200, which is also the agent context guard |
+| `--limit N` | Cap the rows. Default 200, which is also the agent context guard. `cfg` has no default and caps only when asked |
 | `--offset N` | Skip the first N rows |
 | `--off N`, `--rva N` | Hexdump: start at a file offset or at a relative virtual address |
 | `--len N` | Hexdump: how many bytes |
@@ -130,8 +175,9 @@ that is truncated or from another format version, is refused and the entry pass 
 instead.
 
 `deep` writes it. The full screen view starts the same pass in the background after
-the entry pass and swaps to the database when the write finishes. `decompile` reads
-the precomputed text when the sidecar is present, and decompiles live when it is not.
+the entry pass and swaps to the database when the write finishes, and so does the
+[MCP server](#as-an-mcp-server). `decompile` reads the precomputed text when the
+sidecar is present, and decompiles live when it is not.
 Renames live in the database's user section, or in the `.alt` sidecar when no database
 exists yet.
 
@@ -176,9 +222,21 @@ the same fields the CLI prints. Every argument a tool's schema advertises is
 honoured - `addr`, `pattern`, `symbol`, `regex`, `--len`, paging and the rest reach
 the command exactly as the CLI would pass them - and `--limit` stays the guard that
 keeps a whole-file answer from filling a context window. A failing tool call returns
-the command's own error, so "no disassembler for x86 in this build" reaches the
+the command's own error, so "no disassembler for arm in this build" reaches the
 caller instead of a silent empty answer. The full screen view and the shell prompt
 are not tools: they need the terminal stdio lives on.
+
+The server analyses a file once and answers every later call from that analysis. The
+first call about a file pays for the entry pass; `open_database` starts the deep pass in
+the background, and when it finishes the server writes `<file>.asdb` and carries on from
+that. The next server, the view and the CLI all load the same sidecar. A rename shows in
+the next answer, and a binary that changed on disk is analysed again. The server holds a
+copy of the file rather than a view of it, so a linker can still overwrite the binary.
+
+| Variable | Meaning |
+|---|---|
+| `RE_MCP_DEEP=0` | Never start the deep pass from MCP, and so never write a sidecar |
+| `RE_MEM_MAX` | Memory the analyses kept between calls may use, in bytes. Default is a quarter of installed memory. The same value caps the deep pass |
 
 To attach an agent to a **running GUI** instead of starting a fresh stdio server,
 use `antistrefo mcp --attach [<endpoint>]`. The GUI hosts a side channel

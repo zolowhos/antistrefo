@@ -11,6 +11,14 @@ static bool sec_holds(const re_image_sec_t *s, uint64_t va, uint64_t *delta) {
     return *delta < s->virt_n;
 }
 
+void re_image_fill_pe(const re_image_t *im, uint64_t end, re_pe_t *pe) {
+    pe->machine = im->machine;
+    pe->pe32plus = true;
+    pe->image_base = im->base;
+    pe->size_of_image = (uint32_t)(end - im->base);
+    pe->entry_rva = im->entry_rva;
+}
+
 bool re_image_va2off(const re_image_t *im, uint64_t va, uint64_t *off) {
     if (!im || !off)
         return false;
@@ -113,17 +121,52 @@ const re_image_sym_t *re_image_symbol_at(const re_image_t *im, uint64_t va) {
     return NULL;
 }
 
+static int cmp_bound(const void *pa, const void *pb, void *ctx) {
+    const re_image_bound_t *a = (const re_image_bound_t *)pa;
+    const re_image_bound_t *b = (const re_image_bound_t *)pb;
+    (void)ctx;
+    if (a->va != b->va)
+        return a->va < b->va ? -1 : 1;
+    return a->end < b->end ? -1 : a->end > b->end ? 1 : 0;
+}
+
+void re_image_index_bounds(re_image_t *im) {
+    uint64_t reach = 0;
+    re_vec_sort(&im->bounds, cmp_bound, NULL);
+    for (size_t i = 0; i < RE_VEC_LEN(&im->bounds); i++) {
+        re_image_bound_t *b = RE_VEC_PTR(&im->bounds, re_image_bound_t, i);
+        reach = b->end > reach ? b->end : reach;
+        b->reach = reach;
+    }
+}
+
+// Asked once per instruction walked, so it cannot look at every bound. The search ends at
+// the last one that starts at or before va; one that covers it may start earlier, but not
+// before the point where nothing seen so far reaches va.
 bool re_image_bound_covering(const re_image_t *im, uint64_t va, re_image_bound_t *out) {
+    size_t lo = 0;
+    size_t hi;
+    const re_image_bound_t *best = NULL;
     if (!im || !out)
         return false;
-    for (size_t i = 0; i < RE_VEC_LEN(&im->bounds); i++) {
-        const re_image_bound_t *b = RE_VEC_PTR(&im->bounds, re_image_bound_t, i);
-        if (va >= b->va && va < b->end) {
-            *out = *b;
-            return true;
-        }
+    hi = RE_VEC_LEN(&im->bounds);
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2u;
+        if (RE_VEC_PTR(&im->bounds, re_image_bound_t, mid)->va <= va)
+            lo = mid + 1u;
+        else
+            hi = mid;
     }
-    return false;
+    while (lo-- > 0) {
+        const re_image_bound_t *b = RE_VEC_PTR(&im->bounds, re_image_bound_t, lo);
+        if (b->reach <= va || (best && b->va != best->va))
+            break;
+        if (va < b->end)
+            best = b;
+    }
+    if (best)
+        *out = *best;
+    return best != NULL;
 }
 
 uint8_t re_image_n_entry(const re_image_t *im) {

@@ -65,7 +65,7 @@ static bool x64_prefixes(const uint8_t *b, size_t *i, x64_insn_t *in, bool *asiz
     for (;;) {
         uint8_t c = b[*i];
         uint8_t k = kPfx[c];
-        if (k == 0)
+        if (k == 0 || (k == 2 && in->m32))
             return true;
         if (++*i >= X64_MAX_LEN)
             return false;
@@ -83,7 +83,7 @@ static bool x64_prefixes(const uint8_t *b, size_t *i, x64_insn_t *in, bool *asiz
             in->lock = true;
         else if (c == 0xF2 || c == 0xF3)
             in->rep = (c == 0xF3) ? 2u : 3u;
-        else if (seg_of(c) >= 5u || in->seg < 5u)
+        else if (in->m32 || seg_of(c) >= 5u || in->seg < 5u)
             in->seg = seg_of(c); // es, cs, ss and ds are null in long mode
     }
 }
@@ -139,14 +139,24 @@ static bool x64_vex(const uint8_t *b, size_t *i, uint8_t esc, x64_insn_t *in) {
     in->vv = (uint8_t)(in->vv | in->vex_vvvv);
     in->pfx = in->vex_pp;
     in->rex = (uint8_t)(0x40u | (w << 3) | (r << 2) | (x << 1) | bb);
+    if (in->m32) { // eight registers of each file, and no general register is 64 bits wide
+        in->rex = 0;
+        in->vr = 0;
+        in->vv &= 7u;
+        in->vex_vvvv &= 7u;
+    }
     in->opcode = b[(*i)++];
     return true;
 }
 
 // The class for a resolved map and opcode, or false when the map has none. The 0F38
 // and FP16 maps are all ModRM by construction, and 0F3A is ModRM plus an imm8.
-static bool x64_class(uint8_t map, uint8_t op, uint8_t *cls) {
+static bool x64_class(const x64_insn_t *in, uint8_t *cls) {
+    uint8_t map = in->map;
+    uint8_t op = in->opcode;
     uint8_t c;
+    if (in->m32 && map == 0 && x64_m32_class(op, cls))
+        return true;
     if (map == 2 || map == 5 || map == 6) {
         *cls = XC_MODRM;
         return true;
@@ -175,6 +185,26 @@ static int64_t le_s(const uint8_t *p, unsigned k) {
     return (int64_t)v;
 }
 
+// The SIB byte. True when it has no base and so brought a displacement of its own.
+static bool x64_sib(const uint8_t *b, size_t *i, x64_insn_t *in) {
+    uint8_t sib = b[(*i)++];
+    unsigned idx = ((sib >> 3) & 7u) + ((in->rex & 2u) ? 8u : 0u);
+    in->scale = (uint8_t)(1u << (sib >> 6));
+    in->sib_idx = (uint8_t)(idx | (in->vv & 16u));
+    // Index 4 without REX.X is no index at all; a VSIB form reads it as xmm4,
+    // which is why the raw field is kept beside this one.
+    in->index = (idx == 4u) ? RE_REG_NONE : (uint8_t)idx;
+    if ((sib & 7u) == 5u && in->mod == 0u) {
+        in->base = RE_REG_NONE;
+        in->disp = le_s(b + *i, 4);
+        in->disp_size = 4;
+        *i += 4;
+        return true;
+    }
+    in->base = (uint8_t)((sib & 7u) + ((in->rex & 1u) ? 8u : 0u));
+    return false;
+}
+
 // ModRM, and the SIB and displacement it drags in. Every register number is extended
 // by REX.R, REX.X or REX.B here, so a consumer never applies a prefix itself.
 static void x64_modrm(const uint8_t *b, size_t *i, x64_insn_t *in) {
@@ -198,27 +228,19 @@ static void x64_modrm(const uint8_t *b, size_t *i, x64_insn_t *in) {
         in->vm = (uint8_t)(in->rm | ((in->evex && rx) ? 16u : 0u));
         return;
     }
+    if (in->addrsize == 2u) {
+        x64_m32_addr16(b, i, in);
+        return;
+    }
     if (rm == 4u) {
-        uint8_t sib = b[(*i)++];
-        unsigned idx = ((sib >> 3) & 7u) + rx;
-        in->scale = (uint8_t)(1u << (sib >> 6));
-        in->sib_idx = (uint8_t)(idx | (in->vv & 16u));
-        // Index 4 without REX.X is no index at all; a VSIB form reads it as xmm4,
-        // which is why the raw field is kept beside this one.
-        in->index = (idx == 4u) ? RE_REG_NONE : (uint8_t)idx;
-        if ((sib & 7u) == 5u && mod == 0u) {
-            in->base = RE_REG_NONE;
-            in->disp = le_s(b + *i, 4);
-            in->disp_size = 4;
-            *i += 4;
+        if (x64_sib(b, i, in))
             return;
-        }
-        in->base = (uint8_t)((sib & 7u) + rb);
     } else if (mod == 0u && rm == 5u) {
         // RIP relative in 64-bit addressing; with a 0x67 prefix it is RIP relative too,
         // through eip, and the address still counts from the end of the instruction.
-        in->base = RE_REG_RIP;
-        in->rip_rel = true;
+        // 32-bit mode has no such form: the four bytes are the address itself.
+        in->base = in->m32 ? RE_REG_NONE : RE_REG_RIP;
+        in->rip_rel = !in->m32;
         in->disp = le_s(b + *i, 4);
         in->disp_size = 4;
         *i += 4;
@@ -255,12 +277,15 @@ static unsigned x64_imm_bytes(const x64_insn_t *in) {
         case XC_MODRM_IW:
             return 2;
         case XC_PTR:
-            return in->addrsize == 4u ? 4u : 8u;
+            return in->addrsize;
+        case XC_FAR:
+            return d ? 4u : 6u;
         case XC_IZ:
         case XC_MODRM_IZ:
             return d ? 2u : 4u;
         case XC_REL32:
-            return 4u; // a near branch is 32 bits wide in 64-bit mode whatever 0x66 says
+            // A near branch is 32 bits wide in 64-bit mode whatever 0x66 says.
+            return (d && in->m32) ? 2u : 4u;
         case XC_IV:
             return w ? 8u : (d ? 2u : 4u);
         case XC_IW_IB:
@@ -401,8 +426,9 @@ static bool x64_formal(const x64_insn_t *in) {
     return !in->evex || x64_evex_ok(in, f);
 }
 
-static void blank(x64_insn_t *in) {
+static void blank(x64_insn_t *in, bool m32) {
     memset(in, 0, sizeof(*in));
+    in->m32 = m32;
     in->base = RE_REG_NONE;
     in->index = RE_REG_NONE;
     in->scale = 1;
@@ -414,7 +440,9 @@ static void blank(x64_insn_t *in) {
 static bool x64_opcode(const uint8_t *b, size_t *i, x64_insn_t *in, bool rex_seen) {
     uint8_t c = b[(*i)++];
     in->raw_op0 = c;
-    if (c == 0xC5 || c == 0xC4 || c == 0x62) {
+    // In 32-bit mode these are les, lds and bound, which only take memory; what would be
+    // their register form is the vector prefix.
+    if ((c == 0xC5 || c == 0xC4 || c == 0x62) && (!in->m32 || b[*i] >= 0xC0u)) {
         // A vector prefix after 66/F2/F3/F0/REX is #UD; a voided REX does not count.
         (void)rex_seen;
         if (in->p66 || in->rep || in->lock || in->rex)
@@ -448,12 +476,23 @@ static void x64_finish(const uint8_t *b, size_t *i, uint64_t addr, x64_insn_t *i
     if (in->cls == XC_REL8 || in->cls == XC_REL32) {
         in->target = addr + (uint64_t)*i + (uint64_t)in->imm;
         in->has_target = true;
+        if (in->m32)
+            in->target &= in->opsize == 2 && in->cls == XC_REL32 ? 0xFFFFu : 0xFFFFFFFFu;
     }
     if (in->rip_rel)
         in->mem = addr + (uint64_t)*i + (uint64_t)in->disp;
+    else if (in->m32)
+        x64_m32_absolute(in);
 }
 
-bool x64_decode(const uint8_t *p, size_t n, uint64_t addr, x64_insn_t *out) {
+// The widths the prefixes select. 64-bit mode widens with REX.W and halves the address with
+// 67; 32-bit mode starts at half of that in both.
+static void x64_sizes(x64_insn_t *in, bool asize) {
+    in->opsize = (uint8_t)((in->rex & 0x08u) ? 8u : (in->p66 ? 2u : 4u));
+    in->addrsize = (uint8_t)((in->m32 ? 4u : 8u) >> (asize ? 1u : 0u));
+}
+
+bool x64_decode(const uint8_t *p, size_t n, uint64_t addr, bool m32, x64_insn_t *out) {
     uint8_t b[24];
     size_t i = 0;
     size_t avail = n < X64_MAX_LEN ? n : X64_MAX_LEN;
@@ -464,14 +503,13 @@ bool x64_decode(const uint8_t *p, size_t n, uint64_t addr, x64_insn_t *out) {
         return false;
     memcpy(b, p, avail);
     memset(b + avail, 0, sizeof(b) - avail);
-    blank(&in);
+    blank(&in, m32);
     if (!x64_prefixes(b, &i, &in, &asize, &rex_seen))
         return false;
     in.pfx = in.rep ? in.rep : (in.p66 ? 1u : 0u);
-    if (!x64_opcode(b, &i, &in, rex_seen) || !x64_class(in.map, in.opcode, &in.cls))
+    if (!x64_opcode(b, &i, &in, rex_seen) || !x64_class(&in, &in.cls))
         return false;
-    in.opsize = (uint8_t)((in.rex & 0x08u) ? 8u : (in.p66 ? 2u : 4u));
-    in.addrsize = (uint8_t)(asize ? 4u : 8u);
+    x64_sizes(&in, asize);
     // F2 0F F0 is lddqu, which carries no immediate where the class table says one.
     if (in.map == 1 && in.opcode == 0xF0u && in.pfx == 3u)
         in.cls = XC_MODRM;
@@ -484,7 +522,7 @@ bool x64_decode(const uint8_t *p, size_t n, uint64_t addr, x64_insn_t *out) {
     if (in.map == 0 && in.has_modrm && x64_undef0(&in))
         return false;
     // Push and pop default to a 64-bit operand in long mode.
-    if (in.map == 0 && in.opcode >= 0x50u && in.opcode <= 0x5Fu)
+    if (!m32 && in.map == 0 && in.opcode >= 0x50u && in.opcode <= 0x5Fu)
         in.opsize = in.p66 ? 2u : 8u;
     x64_finish(b, &i, addr, &in);
     if (i > avail || i > X64_MAX_LEN)

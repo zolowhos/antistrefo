@@ -121,6 +121,21 @@ re_err_code_t re_file_open(const char *path, re_arena_t *a, re_file_t *out) {
 #endif
 }
 
+bool re_file_detach(re_file_t *f, re_arena_t *a) {
+    uint8_t *copy;
+    uint64_t size;
+    if (!f || !a || !f->map)
+        return false;
+    size = f->size;
+    copy = (uint8_t *)re_arena_memdup(a, f->whole.p, (size_t)size);
+    if (!copy)
+        return false;
+    re_file_close(f);
+    f->whole = re_span(copy, (size_t)size);
+    f->size = size;
+    return true;
+}
+
 void re_file_close(re_file_t *f) {
     if (!f)
         return;

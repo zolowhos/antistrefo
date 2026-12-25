@@ -14,7 +14,9 @@ extern "C" {
 #define RE_FSAVE_PATH 1024
 
 // Streams into "<path>.tmp". Nothing at <path> changes until commit succeeds, so a
-// crash or a full disk leaves the old file, or none, never a torn one.
+// crash or a full disk leaves the old file, or none, never a torn one. The temp file is
+// held exclusively: while one writer has it, in this process or another, a second open
+// for the same path fails instead of mixing two files into one.
 typedef struct {
     void *fp;
     char dst[RE_FSAVE_PATH];

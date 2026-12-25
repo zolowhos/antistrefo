@@ -5,8 +5,11 @@
 //           a case count nobody can check is worse than no case count.
 #include "features/code/re_jtable.h"
 
+#include "features/code/jump/re_jrun.h"
 #include "features/pe/re_pe.h"
 #include "utils/mem/re_buf.h"
+
+#include <string.h>
 
 // How an entry value becomes an address. A PE jump table stores an RVA, GCC
 // stores an offset from the table, and a hand written one can store a full virtual
@@ -76,92 +79,6 @@ static shape_t count_shape(const re_code_t *c, uint64_t table, uint8_t width, en
     return s;
 }
 
-// Pick the encoding that explains the most entries.
-static shape_t best_shape(const re_code_t *c, uint64_t table) {
-    shape_t best;
-    shape_t cands[4];
-    best.count = 0;
-    best.enc = ENC_RVA;
-    best.width = 4;
-    cands[0] = count_shape(c, table, 4, ENC_RVA);
-    cands[1] = count_shape(c, table, 4, ENC_REL);
-    cands[2] = count_shape(c, table, 8, ENC_RVA);
-    cands[3] = count_shape(c, table, 4, ENC_VA);
-    for (size_t i = 0; i < 4; i++) {
-        if (cands[i].count > best.count)
-            best = cands[i];
-    }
-    return best;
-}
-
-// The table address is usually not referenced directly. GCC emits a lea of a base
-// register followed by a load through it with a displacement, so the table lives
-// at base + disp and the only way to see it is to carry the base across. This is
-// deliberately not a data flow analysis: it tracks just the two forms that set a
-// register to a known value, and nothing else.
-typedef struct {
-    bool ok[16];
-    uint64_t val[16];
-} consts_t;
-
-static void track_lea(consts_t *c, const re_insn_t *in) {
-    unsigned op = RE_INSN_OPCODE(in);
-    if (RE_INSN_MAP(in) != 0 || op != 0x8D || !in->has_mem)
-        return;
-    if (in->index != RE_REG_NONE || in->reg >= 16)
-        return;
-    c->ok[in->reg] = true;
-    c->val[in->reg] = in->mem;
-}
-
-// mov reg, imm64, which is the other way a base gets a known value.
-static void track_mov_imm(consts_t *c, const re_insn_t *in) {
-    unsigned op = RE_INSN_OPCODE(in);
-    if (RE_INSN_MAP(in) != 0 || op < 0xB8 || op > 0xBF)
-        return;
-    unsigned r = (op - 0xB8u) + ((in->rex & 1u) ? 8u : 0u);
-    if (r >= 16)
-        return;
-    c->ok[r] = true;
-    c->val[r] = (uint64_t)in->imm;
-}
-
-// Any write to a tracked register invalidates it, because a stale constant is how
-// a table address becomes a confident wrong answer.
-static void kill(consts_t *c, const re_insn_t *in) {
-    if (!in->has_modrm || in->is_call)
-        return;
-    if (in->reg < 16)
-        c->ok[in->reg] = false;
-    if (in->is_mem && in->rm < 16)
-        c->ok[in->rm] = false;
-}
-
-// The address of a table referenced through a known base, or false when the base
-// is something we did not track. The index is deliberately ignored: it is the case
-// number being scaled, and it is the base plus displacement that names the table.
-// Requiring a constant index would miss the two level form GCC emits, where the
-// table sits at base + disp and the index selects a second table.
-static bool known_addr(const consts_t *c, const re_insn_t *in, uint64_t *out) {
-    if (!in->is_mem || in->base >= 16)
-        return false;
-    if (!c->ok[in->base])
-        return false;
-    *out = c->val[in->base] + (uint64_t)in->disp;
-    return true;
-}
-
-// The case count from the bounds check in front of the dispatch, when there is
-// one. It is a cross check on the table, not the source of the count.
-static uint32_t bound_of(const re_insn_t *in) {
-    unsigned op = RE_INSN_OPCODE(in);
-    if (RE_INSN_MAP(in) != 0)
-        return 0;
-    if (op == 0x83 || op == 0x3D || (op >= 0x80 && op <= 0x81))
-        return in->imm > 0 && in->imm < 100000 ? (uint32_t)in->imm + 1u : 0u;
-    return 0;
-}
-
 uint64_t re_jtable_target(const re_code_t *c, const re_jtable_t *t, uint32_t i) {
     uint64_t raw = 0;
     if (i >= t->count || !read_entry(c, t->table_va, t->width, i, &raw))
@@ -169,67 +86,228 @@ uint64_t re_jtable_target(const re_code_t *c, const re_jtable_t *t, uint32_t i) 
     return decode_entry((enc_t)t->encoding, t->table_va, raw, c->base);
 }
 
-// Walk the straight run in front of the dispatch, carrying known register values,
-// and test every memory address that turns out to be constant. The walk is linear
-// and stops at the dispatch, so a table set up on another path is not found. That
-// limitation is deliberate: chasing control flow here would find tables the
-// dispatch cannot actually reach.
-static bool find_table(const re_code_t *c, const re_func_t *f, re_jtable_t *out) {
-    consts_t cst;
-    uint64_t va = f->va;
-    uint32_t bound = 0;
-    bool found = false;
-    unsigned i;
-    for (i = 0; i < 16; i++) {
-        cst.ok[i] = false;
-        cst.val[i] = 0;
-    }
-    while (va < f->dispatch) {
-        re_insn_t in;
-        uint64_t addr = 0;
-        uint32_t b;
-        if (!re_code_insn(c, va, &in))
-            return false;
-        // Invalidate first, then define. Killing after tracking would clear the
-        // register the instruction had just set, and the base would never survive
-        // the lea that introduces it.
-        kill(&cst, &in);
-        track_lea(&cst, &in);
-        track_mov_imm(&cst, &in);
-        b = bound_of(&in);
-        if (b)
-            bound = b;
-        if (!found && known_addr(&cst, &in, &addr)) {
-            shape_t s = best_shape(c, addr);
-            if (s.count) {
-                out->table_va = addr;
-                out->at = f->dispatch;
-                out->func_va = f->va;
-                out->count = s.count;
-                out->width = s.width;
-                out->encoding = (uint8_t)s.enc;
-                out->bound = bound;
-                found = true;
-            }
+// The table of a 32-bit switch is named by the dispatch itself, jmp [reg*4 + table], and
+// holds plain addresses.
+static bool named_table(const re_code_t *c, const re_insn_t *in, re_jtable_t *out) {
+    if (in->raw[0] != 0xFF || in->raw[1] != 0x24 || (in->raw[2] & 0xC7u) != 0x85u)
+        return false;
+    out->table_va = (uint32_t)in->disp;
+    out->count = count_shape(c, out->table_va, 4, ENC_VA).count;
+    out->width = 4;
+    out->encoding = (uint8_t)ENC_VA;
+    return out->count != 0;
+}
+
+static bool in_func(const re_func_t *f, uint64_t va) {
+    return va >= f->va && va < f->va + f->size;
+}
+
+// How well a table fits the function that uses it, by the entries that lead into it. The
+// first ones decide: what comes after them may already be something else.
+static uint32_t fit_of(const re_code_t *c, const re_func_t *f, const re_jtable_t *t) {
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < t->count; i++)
+        if (in_func(f, re_jtable_target(c, t, i)))
+            n += i < RE_JTABLE_MIN ? 1u << 16 : 1u;
+    return n;
+}
+
+// The table at one read, in the encoding that leads into the function. How many entries an
+// encoding explains says less: a small number added to the wrong base is still an address
+// in the code. A table that was only guessed at has to lead there at all.
+static bool shape_at(const re_code_t *c, const re_func_t *f, const re_jread_t *at,
+                     re_jtable_t *out) {
+    static const struct {
+        uint8_t width;
+        enc_t enc;
+    } kinds[] = {{4, ENC_RVA}, {4, ENC_REL}, {8, ENC_RVA}, {4, ENC_VA}};
+    uint32_t best = 0;
+    out->count = 0;
+    for (size_t i = 0; i < (at->guess ? 1u : 4u); i++) {
+        re_jtable_t t = *out;
+        uint32_t fit;
+        t.table_va = at->va;
+        t.count = count_shape(c, at->va, kinds[i].width, kinds[i].enc).count;
+        t.width = kinds[i].width;
+        t.encoding = (uint8_t)kinds[i].enc;
+        t.bound = at->cases;
+        if (t.bound >= RE_JTABLE_MIN && t.bound < t.count)
+            t.count = t.bound;
+        fit = fit_of(c, f, &t);
+        if (fit > best || (fit == best && t.count > out->count)) {
+            best = fit;
+            *out = t;
         }
-        va += in.size;
     }
-    return found;
+    return out->count != 0 && (best != 0 || !at->guess);
+}
+
+// The nearest read in front of the dispatch that has the shape of a table.
+static bool read_table(const re_code_t *c, const re_func_t *f, const re_jrun_t *r,
+                       re_jtable_t *out) {
+    for (unsigned i = 0; i < r->n_near; i++)
+        if (shape_at(c, f, &r->near[i], out))
+            return true;
+    return false;
+}
+
+// A table of case numbers follows the table it leads to. The address in the instruction can
+// lie in front of its first byte, because the smallest value switched on is folded into it,
+// so an entry behind that address still counts when it leads into the function.
+static void end_at_index(const re_code_t *c, const re_func_t *f, uint64_t index, re_jtable_t *t) {
+    uint64_t n;
+    if (index <= t->table_va)
+        return;
+    n = (index - t->table_va) / t->width;
+    while (n < t->count && in_func(f, re_jtable_target(c, t, (uint32_t)n)))
+        n++;
+    if (n >= RE_JTABLE_MIN && n < t->count)
+        t->count = (uint32_t)n;
+}
+
+// What binding collects.
+typedef struct {
+    const re_code_t *c;
+    re_arena_t *a;
+    re_vec_t *out; // re_jtable_t
+} bind_t;
+
+// An indirect jump, and the function that it belongs to.
+typedef struct {
+    uint64_t at;
+    size_t func;
+} turn_t;
+
+// Bind the dispatches of one function, which are turn[0..n) in address order. Each gets the
+// table read in the run that leads up to it, and that run starts over behind it: what was
+// read for one switch says nothing about the next. The walk is linear, so a table set up
+// on another path is not found. That limitation is deliberate: chasing control flow here
+// would find tables the dispatch cannot actually reach.
+static bool bind_func(bind_t *b, const re_func_t *f, const turn_t *turn, size_t n) {
+    re_jrun_t r;
+    uint64_t va = f->va;
+    memset(&r, 0, sizeof(r));
+    for (size_t k = 0; k < n; k++) {
+        const uint64_t at = turn[k].at;
+        re_insn_t in;
+        re_jtable_t t;
+        bool named = b->c->dis->mode == 32u;
+        while (va < at && re_code_insn(b->c, va, &in)) {
+            re_jrun_step(&r, b->c, &in);
+            va += in.size;
+        }
+        if (va != at) // data lies in between, and what was read out of it is noise
+            memset(&r, 0, sizeof(r));
+        if (!re_code_insn(b->c, at, &in))
+            return true;
+        va = at + in.size;
+        memset(&t, 0, sizeof(t));
+        t.at = at;
+        t.func_va = f->va;
+        if (named ? named_table(b->c, &in, &t) : read_table(b->c, f, &r, &t)) {
+            if (named && in.index < 16u)
+                t.bound = r.cap[in.index];
+            end_at_index(b->c, f, r.index, &t);
+            if (!RE_VEC_PUSH(b->out, b->a, t))
+                return false;
+        }
+        re_jrun_cut(&r);
+    }
+    return true;
+}
+
+static int cmp_u64(const void *a, const void *b, void *ctx) {
+    uint64_t x = *(const uint64_t *)a;
+    uint64_t y = *(const uint64_t *)b;
+    (void)ctx;
+    return (x > y) - (x < y);
+}
+
+// Tables lie back to back, and the entries alone run on from one into the next. A table
+// ends where another begins, and holds no more than the bounds check in front of it lets
+// through.
+static void clip(const bind_t *b) {
+    re_vec_t starts; // uint64_t
+    size_t n = RE_VEC_LEN(b->out);
+    re_vec_init(&starts, sizeof(uint64_t));
+    for (size_t i = 0; i < n; i++)
+        if (!RE_VEC_PUSH(&starts, b->a, RE_VEC_PTR(b->out, re_jtable_t, i)->table_va))
+            return;
+    re_vec_sort(&starts, cmp_u64, NULL);
+    for (size_t i = 0; i < n; i++) {
+        re_jtable_t *t = RE_VEC_PTR(b->out, re_jtable_t, i);
+        uint64_t room = t->count;
+        size_t lo = 0;
+        size_t hi = n;
+        while (lo < hi) { // the first start behind this one
+            size_t mid = lo + (hi - lo) / 2;
+            if (RE_VEC_AT(&starts, uint64_t, mid) <= t->table_va)
+                lo = mid + 1;
+            else
+                hi = mid;
+        }
+        if (lo < n)
+            room = (RE_VEC_AT(&starts, uint64_t, lo) - t->table_va) / t->width;
+        if (room >= RE_JTABLE_MIN && room < t->count)
+            t->count = (uint32_t)room;
+        if (t->bound >= RE_JTABLE_MIN && t->bound < t->count)
+            t->count = t->bound;
+    }
+}
+
+static int cmp_turn(const void *a, const void *b, void *ctx) {
+    const turn_t *x = (const turn_t *)a;
+    const turn_t *y = (const turn_t *)b;
+    (void)ctx;
+    if (x->func != y->func)
+        return x->func < y->func ? -1 : 1;
+    return (x->at > y->at) - (x->at < y->at);
+}
+
+// Every indirect jump the walk met, by function and then by address. Who a jump belongs to
+// is what the walk said, never what lies around it: in a protected image a few records
+// reach across nearly all of the others. The first jump of each function is in its record
+// too, which is all that is left when the edge list ran into its limit.
+static void dispatches(const re_fscan_t *scan, re_arena_t *a, re_vec_t *out) {
+    size_t kept = 0;
+    re_vec_init(out, sizeof(turn_t));
+    for (size_t i = 0; i < RE_VEC_LEN(&scan->edges); i++) {
+        const re_edge_t *e = RE_VEC_PTR(&scan->edges, re_edge_t, i);
+        long f = e->kind == RE_EDGE_JUMP && !e->has_to ? re_func_owner_of(scan, e) : -1;
+        turn_t t = {e->from, (size_t)f};
+        if (f >= 0)
+            RE_VEC_PUSH(out, a, t);
+    }
+    for (size_t i = 0; i < RE_VEC_LEN(&scan->funcs); i++) {
+        turn_t t = {RE_VEC_PTR(&scan->funcs, re_func_t, i)->dispatch, i};
+        if (t.at)
+            RE_VEC_PUSH(out, a, t);
+    }
+    re_vec_sort(out, cmp_turn, NULL);
+    for (size_t i = 0; i < RE_VEC_LEN(out); i++) {
+        turn_t t = RE_VEC_AT(out, turn_t, i);
+        const turn_t *last = kept ? RE_VEC_PTR(out, turn_t, kept - 1u) : NULL;
+        if (!last || last->at != t.at || last->func != t.func)
+            *RE_VEC_PTR(out, turn_t, kept++) = t;
+    }
+    re_vec_truncate(out, kept);
 }
 
 size_t re_jtable_scan(re_code_t *c, const re_fscan_t *scan, re_arena_t *a, re_vec_t *out) {
+    bind_t b = {c, a, out};
+    re_vec_t all;
+    size_t n;
     re_vec_clear(out);
-    for (size_t fi = 0; fi < RE_VEC_LEN(&scan->funcs); fi++) {
-        const re_func_t *f = RE_VEC_PTR(&scan->funcs, re_func_t, fi);
-        re_jtable_t t;
-        if (!f->dispatch)
-            continue;
-        t.table_va = 0;
-        if (!find_table(c, f, &t))
-            continue;
-        if (!RE_VEC_PUSH(out, a, t))
+    dispatches(scan, a, &all);
+    n = RE_VEC_LEN(&all);
+    for (size_t i = 0, end; i < n; i = end) {
+        const turn_t *t = RE_VEC_PTR(&all, turn_t, i);
+        for (end = i + 1u; end < n && t[end - i].func == t->func;)
+            end++;
+        if (!bind_func(&b, RE_VEC_PTR(&scan->funcs, re_func_t, t->func), t, end - i))
             break;
     }
+    clip(&b);
     return RE_VEC_LEN(out);
 }
 

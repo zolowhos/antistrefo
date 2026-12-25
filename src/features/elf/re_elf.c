@@ -211,6 +211,7 @@ re_err_code_t re_elf_load(re_span_t img, re_arena_t *a, re_image_t *out) {
         if (e != RE_OK)
             return wipe(out, e);
     }
+    re_image_index_bounds(&tmp);
     *out = tmp;
     return RE_OK;
 }

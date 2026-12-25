@@ -54,7 +54,7 @@ static long block_of(const re_cfg_t *g, uint64_t va) {
 // counts the dispatch as resolved, and a reader sees a jump instead of a dead
 // end. The remaining cases are the table's, not the graph's, because the
 // dispatch's index register is runtime data and the graph says what it can
-// prove.
+// prove. A dispatch the graph already linked to its cases is left as it is.
 static bool bind(re_cfg_t *g, const re_code_t *c, const re_vec_t *jtables, re_arena_t *a,
                  size_t bi) {
     re_cfg_block_t *b = RE_VEC_PTR(&g->blocks, re_cfg_block_t, bi);
@@ -64,6 +64,10 @@ static bool bind(re_cfg_t *g, const re_code_t *c, const re_vec_t *jtables, re_ar
     long to;
     if (!t)
         return false;
+    for (size_t i = 0; i < RE_VEC_LEN(&g->edges); i++) {
+        if (RE_VEC_AT(&g->edges, re_cfg_edge_t, i).from == bi)
+            return false;
+    }
     first = re_jtable_target(c, t, 0);
     if (!first)
         return false;

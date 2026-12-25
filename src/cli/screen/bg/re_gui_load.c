@@ -8,6 +8,7 @@
 #include "utils/mem/re_buf.h"
 #include "utils/sys/re_path.h"
 #include "utils/tui/re_screen.h"
+#include "cli/screen/view/re_nav.h"
 
 #include <stdio.h>
 
@@ -108,7 +109,7 @@ static void put_feed_line(re_screen_t *s, uint16_t y, re_span_t whole, uint64_t 
 static void analyze_worker(void *arg) {
     gui_t *g = (gui_t *)arg;
     if (g->fana_ready)
-        (void)re_analysis_ensure(&g->an, RE_PASS_SYMBOLS);
+        (void)re_analysis_ensure(g->an, RE_PASS_SYMBOLS);
     re_atomic_set(&g->analyze_done, 1);
 }
 
@@ -134,12 +135,12 @@ void re_gui_analyze_start(gui_t *g) {
     re_atomic_set(&g->analyze_done, 0);
     g->analyze_running = re_thread_start(&g->analyze_thread, analyze_worker, g);
     if (!g->analyze_running) {
-        (void)re_analysis_ensure(&g->an, RE_PASS_SYMBOLS);
+        (void)re_analysis_ensure(g->an, RE_PASS_SYMBOLS);
         re_atomic_set(&g->analyze_done, 1);
     }
 }
 
-bool re_gui_analyze_pump(gui_t *g, re_arena_t *a, re_gui_funcs_t *list) {
+bool re_gui_analyze_pump(gui_t *g) {
     char msg[160];
     if (!g->analyze_running)
         return false;
@@ -147,10 +148,9 @@ bool re_gui_analyze_pump(gui_t *g, re_arena_t *a, re_gui_funcs_t *list) {
         return false;
     re_thread_join(&g->analyze_thread);
     g->analyze_running = false;
-    list->n = 0;
-    re_gui_funcs_fill(list, a, &g->an);
-    snprintf(msg, sizeof(msg), "recovered %zu functions%s", RE_VEC_LEN(&g->an.scan.funcs),
-             g->an.scan.truncated ? " (stopped: out of memory)" : "");
+    re_nav_open(g);
+    snprintf(msg, sizeof(msg), "recovered %zu functions%s", RE_VEC_LEN(&g->an->scan.funcs),
+             g->an->scan.truncated ? " (stopped: out of memory)" : "");
     re_console_push(&g->console, msg);
     re_gui_arm_deep(g);
     g->repaint = true;
@@ -158,7 +158,7 @@ bool re_gui_analyze_pump(gui_t *g, re_arena_t *a, re_gui_funcs_t *list) {
 }
 
 void re_gui_load_advance(gui_t *g) {
-    re_span_t w = g->an.file.whole;
+    re_span_t w = g->an->file.whole;
     uint64_t bits = w.n * 8ull;
     uint64_t qbits = bits / 4ull;
     uint16_t cols = g->draw.prev.cols ? g->draw.prev.cols : 80u;
@@ -193,7 +193,7 @@ void re_gui_load_paint(re_screen_t *s, const gui_t *g) {
     s->tui.color = g->color && re_tui_want_color();
     snprintf(head, sizeof(head), "loading %s", name);
     put_centered(s, label_y, head, (uint8_t)RE_ST_HEAD);
-    put_feed_line(s, mid, g->an.file.whole, g->load_bit, load_bar_pct(g));
+    put_feed_line(s, mid, g->an->file.whole, g->load_bit, load_bar_pct(g));
 }
 
 void re_gui_load_flush(gui_t *g, re_screen_t *frame) {

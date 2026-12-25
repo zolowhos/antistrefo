@@ -44,6 +44,7 @@ typedef struct {
     // RVA of this module's first IAT slot. Code reaches an import through
     // [rip+slot], so without this a call target cannot be named.
     uint32_t first_thunk;
+    bool delay; // bound on first call, from the delay-load directory
 } re_pe_imp_t;
 
 typedef struct {
@@ -68,6 +69,7 @@ typedef struct {
     uint32_t unwind;
     uint32_t root;     // begin of the function this entry continues, 0 when it starts one
     uint32_t span_end; // on a function's own entry, the end of its chained run, else 0
+    uint32_t cold_of;  // begin of the function whose far away part this is, else 0
 } re_pe_unwind_t;
 
 // True when the entry continues the function at root rather than starting one.
@@ -173,6 +175,7 @@ enum {
     RE_PE_DD_DEBUG = 6,
     RE_PE_DD_TLS = 9,
     RE_PE_DD_IAT = 12,
+    RE_PE_DD_DELAY = 13,
 };
 #ifdef __cplusplus
 }

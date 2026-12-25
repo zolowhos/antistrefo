@@ -10,7 +10,9 @@
 
 #include "features/analysis/re_deep.h"
 #include "features/db/re_db.h"
+#include "features/db/re_db_priv.h"
 #include "features/dec/re_decompile.h"
+#include "utils/sys/re_fsave.h"
 #include "re_pe_fixture.h"
 
 int re_test_count = 0;
@@ -183,6 +185,61 @@ static void check_stale_and_torn(const uint8_t *img) {
     re_arena_free(&a);
 }
 
+// Change the recorded signature set number of a database, as a program with another built
+// in set would have written it.
+static void spoil_sig_set(const char *bin, re_arena_t *a) {
+    re_db_t db;
+    re_err_t err;
+    re_file_t src;
+    uint64_t at = 0;
+    FILE *fh;
+    memset(&err, 0, sizeof(err));
+    RE_CHECK(re_file_open(bin, a, &src) == RE_OK);
+    RE_CHECK(re_db_open(&db, re_db_path(a, bin), src.whole, a, &err));
+    RE_CHECK(re_db_current(&db));
+    at = db.sec[RE_DBS_SUMMARY].off + 8u * RE_DBV_SIG_SET;
+    re_db_close(&db);
+    re_file_close(&src);
+    fh = fopen(re_db_path(a, bin), "r+b");
+    RE_CHECK(fh != NULL);
+    if (!fh)
+        return;
+    RE_CHECK(fseek(fh, (long)at, SEEK_SET) == 0);
+    RE_CHECK(fputc(0xA5, fh) == 0xA5 && fputc(0x5A, fh) == 0x5A);
+    fclose(fh);
+}
+
+// Names found with another signature set are not the names this program would give, so
+// such a database is made again. What the user wrote in it is theirs and has to survive,
+// also when it is stored nowhere else.
+static void check_other_sigs(const char *bin) {
+    re_arena_t a;
+    re_analysis_t an;
+    re_db_t db;
+    re_alt_t m;
+    re_err_t err;
+    bool bad = true;
+    re_arena_init(&a, 1 << 22);
+    spoil_sig_set(bin, &a);
+    RE_CHECK(re_analysis_open(&an, &a, bin));
+    RE_CHECK(an.db == NULL);
+    RE_CHECK(re_deep_run(&an, NULL));
+    re_analysis_close(&an);
+    RE_CHECK(re_analysis_open(&an, &a, bin));
+    RE_CHECK(an.db != NULL);
+    memset(&err, 0, sizeof(err));
+    RE_CHECK(re_db_open(&db, re_db_path(&a, bin), an.file.whole, &a, &err));
+    RE_CHECK(re_db_current(&db));
+    re_alt_init(&m, &a);
+    RE_CHECK(re_db_user_load(&db, &m, &bad));
+    RE_CHECK(!bad);
+    RE_CHECK(re_alt_find(&m, TEXT_RVA) &&
+             re_str_eq_cstr(re_alt_find(&m, TEXT_RVA)->name, "from_db"));
+    re_db_close(&db);
+    re_analysis_close(&an);
+    re_arena_free(&a);
+}
+
 static void check_entry(const uint8_t *img) {
     re_arena_t a;
     re_pe_t pe;
@@ -204,6 +261,58 @@ static void check_entry(const uint8_t *img) {
     re_arena_free(&a);
 }
 
+static bool present(const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (f)
+        fclose(f);
+    return f != NULL;
+}
+
+// Whoever cancels is waiting for the thread, so a cancelled run leaves right away and
+// leaves nothing behind: no database, not even one marked incomplete, and no temp file.
+static void check_cancel(const char *bin) {
+    re_arena_t a;
+    re_analysis_t an;
+    re_deep_ctrl_t ctrl;
+    re_arena_init(&a, 1 << 20);
+    memset(&ctrl, 0, sizeof(ctrl));
+    remove(re_db_path(&a, bin)); // from a run that failed here before
+    re_atomic_set(&ctrl.cancel, 1);
+    RE_CHECK(re_analysis_open(&an, &a, bin));
+    RE_CHECK(an.db == NULL);
+    RE_CHECK(re_deep_run(&an, &ctrl));
+    RE_CHECK(!present(re_db_path(&a, bin)));
+    RE_CHECK(!present(re_arena_strdup(&a, "re_test_db_fixture_t.sys.asdb.tmp")));
+    re_analysis_close(&an);
+    re_arena_free(&a);
+}
+
+// Two servers, or a server and the view, can finish the same file together. The second
+// writer has to be turned away, and giving up must not delete the first one's work.
+static void check_one_writer(void) {
+    static const char kOut[] = "re_test_db_writer.bin";
+    char got[8] = {0};
+    re_fsave_t one;
+    re_fsave_t two;
+    FILE *f;
+    RE_CHECK(re_fsave_open(&one, kOut));
+    RE_CHECK(re_fsave_write(&one, "first", 5));
+    RE_CHECK(!re_fsave_open(&two, kOut));
+    RE_CHECK(!re_fsave_commit(&two));
+    re_fsave_abort(&two);
+    RE_CHECK(re_fsave_commit(&one));
+    f = fopen(kOut, "rb");
+    RE_CHECK(f != NULL);
+    if (f) {
+        RE_CHECK_EQ_U(fread(got, 1, sizeof(got), f), 5u);
+        fclose(f);
+    }
+    RE_CHECK(memcmp(got, "first", 5) == 0);
+    RE_CHECK(re_fsave_open(&two, kOut)); // free again once the first is done
+    re_fsave_abort(&two);
+    remove(kOut);
+}
+
 int main(void) {
     uint8_t img[IMG_BYTES];
     re_arena_t a;
@@ -218,6 +327,8 @@ int main(void) {
     re_deep_ctrl_t ctrl;
     RE_CHECK(re_analysis_open(&live, &a, kBin));
     memset(&ctrl, 0, sizeof(ctrl));
+    check_cancel(kTwin);
+    check_one_writer();
     RE_CHECK(re_deep_run(&live, &ctrl));
     // The done sentinel is the worker's, after this returns. Publishing it here is
     // what made the view join, and freeze, for the whole database write.
@@ -233,6 +344,7 @@ int main(void) {
     RE_CHECK(files_equal(re_db_path(&a, kBin), re_db_path(&a, kTwin)));
     re_analysis_close(&live);
     check_user(kBin);
+    check_other_sigs(kBin);
     check_stale_and_torn(img);
     check_entry(img);
     remove(kBin);

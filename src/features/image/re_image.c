@@ -97,9 +97,11 @@ static bool fill_bounds(re_image_t *im, re_arena_t *a, const re_pe_t *pe) {
             continue;
         b.va = pe->image_base + u->begin;
         b.end = pe->image_base + re_pe_unwind_fn_end(u);
+        b.reach = 0;
         if (!RE_VEC_PUSH(&im->bounds, a, b))
             return false;
     }
+    re_image_index_bounds(im);
     return true;
 }
 

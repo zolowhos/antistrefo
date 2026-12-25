@@ -158,6 +158,9 @@ static void classify(const x64_insn_t *in, re_insn_t *o) {
         o->is_call = true;
     } else if (in->opcode == 0xFF && (reg == 4u || reg == 5u)) {
         o->is_branch = true;
+    } else if (in->cls == XC_FAR) { // another segment, so no address of this one
+        o->is_call = in->opcode == 0x9A;
+        o->is_branch = !o->is_call;
     }
     if ((o->is_call || o->is_branch) && !direct)
         o->has_target = false;
@@ -198,6 +201,22 @@ static bool is_simd(const x64_insn_t *in) {
            (in->opcode >= 0xD0u && in->opcode <= 0xFEu);
 }
 
+// Treating a stop as fall-through walked into whatever followed - the next function's
+// bytes, or a jump table - and then reported those as this function's.
+static uint8_t halt_of(uint16_t id) {
+    switch (id) {
+        case X64_ID(0u, 0xCCu): // int3
+            return RE_HALT_TRAP;
+        case X64_ID(0u, 0xF4u): // hlt
+        case X64_ID(1u, 0x0Bu): // ud2
+        case X64_ID(1u, 0xB9u): // ud1
+        case X64_ID(1u, 0xFFu): // ud0
+            return RE_HALT_STOP;
+        default:
+            return RE_HALT_NONE;
+    }
+}
+
 // The mmx forms. Most of the packed integer block is a 64-bit mmx operation when no
 // prefix is present and a 128-bit xmm one under 0x66, so the prefix decides the
 // register file as well as the name. A VEX encoding has no mmx form at all, and the
@@ -211,11 +230,16 @@ static bool is_mmx(const x64_insn_t *in) {
            (op >= 0x7Eu && op <= 0x7Fu) || (op >= 0xD0u && op <= 0xFEu);
 }
 
+// The context of the x86 backend; the x64 backend's is NULL. Which of the two modes the
+// bytes are in is the one thing they do not say themselves, and this is where it is kept.
+#define X64_CTX_32 ((void *)(uintptr_t)32u)
+
 static bool x64_vt_decode(void *ctx, uint64_t addr, re_span_t code, re_insn_t *out) {
     x64_insn_t in;
-    (void)ctx;
-    if (!x64_decode(code.p, code.n, addr, &in))
+    if (!x64_decode(code.p, code.n, addr, ctx != NULL, &in))
         return false;
+    if (ctx)
+        x64_m32_widen(&in);
     out->addr = addr;
     out->size = in.size;
     out->insn_id = in.id;
@@ -224,6 +248,7 @@ static bool x64_vt_decode(void *ctx, uint64_t addr, re_span_t code, re_insn_t *o
     out->is_call = false;
     out->is_return = false;
     out->is_conditional = false;
+    out->halt = halt_of(in.id);
     out->rip_rel = in.rip_rel;
     out->has_target = in.has_target;
     out->has_modrm = in.has_modrm;
@@ -286,12 +311,11 @@ static bool x64_vt_decode(void *ctx, uint64_t addr, re_span_t code, re_insn_t *o
 static bool x64_vt_prologue(void *ctx, uint64_t addr, re_span_t code) {
     size_t i = 0;
     unsigned steps = 0;
-    (void)ctx;
     if (x64_is_endbr(code.p, code.n))
         return true;
     while (i < code.n && steps < 8) {
         x64_insn_t in;
-        if (!x64_decode(code.p + i, code.n - i, addr + i, &in))
+        if (!x64_decode(code.p + i, code.n - i, addr + i, ctx != NULL, &in))
             return false;
         if (is_prologue_insn(&in))
             return true;
@@ -302,12 +326,12 @@ static bool x64_vt_prologue(void *ctx, uint64_t addr, re_span_t code) {
 }
 
 static const char *x64_vt_reg_name(void *ctx, unsigned reg) {
-    (void)ctx;
-    return x64_reg_name(reg, 8);
+    return x64_reg_name(reg, ctx ? 4 : 8);
 }
 
 static unsigned x64_vt_reg_size(void *ctx, unsigned reg) {
-    (void)ctx;
+    if (ctx && reg < 16u)
+        return 4;
     if (reg >= RE_X64_K_BASE)
         return 8;
     if (reg >= RE_X64_ZMM_BASE)
@@ -330,8 +354,8 @@ static const re_trfunc_t *x64_vt_trfunc(void *ctx, uint8_t insn_id) {
 }
 
 static void x64_vt_render(void *ctx, const re_insn_t *insn, re_arena_t *a, re_strbuf_t *out) {
-    (void)ctx;
-    x64_render(insn, a, out);
+    (void)a;
+    x64_render(insn, ctx != NULL, out);
 }
 
 static size_t x64_vt_lower(void *ctx, const re_insn_t *insn, re_ir_func_t *f, re_arena_t *a) {
@@ -340,15 +364,9 @@ static size_t x64_vt_lower(void *ctx, const re_insn_t *insn, re_ir_func_t *f, re
 }
 
 const re_disasm_t re_disasm_x86 = {
-    NULL,
-    "x86",
-    32,
-    x64_vt_decode,
-    x64_vt_lower,
-    x64_vt_reg_name,
-    x64_vt_reg_size,
-    x64_vt_prologue,
-    x64_vt_trfunc,
+    X64_CTX_32,      "x86",           32,
+    x64_vt_decode,   x64_vt_lower,    x64_vt_reg_name,
+    x64_vt_reg_size, x64_vt_prologue, x64_vt_trfunc,
     x64_vt_render,
 };
 

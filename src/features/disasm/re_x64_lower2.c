@@ -7,6 +7,7 @@
 #include "features/disasm/re_x64_priv.h"
 
 #include "features/dec/re_ir.h"
+#include "features/disasm/lower/re_x64_byte.h"
 
 // Read the r/m operand as a value. A register is its own varnode; a memory
 // operand is a load, because every later statement names a value the reader
@@ -166,10 +167,12 @@ static bool lower_muldiv(re_ir_func_t *f, re_arena_t *a, const re_insn_t *in) {
     re_ir_op_t o;
     if (sel <= 3)
         return false; // test, not and neg have their own paths
+    if (sz == 1)
+        return x64_byte_muldiv(f, a, in);
     if (!x64_ld_read_rm(f, a, in, sz, &val))
         return false;
     lo = re_ir_vn(RE_SPACE_REG, sz, 0);
-    hi = re_ir_vn(RE_SPACE_REG, sz, sz == 1 ? 4 : 2);
+    hi = re_ir_vn(RE_SPACE_REG, sz, 2);
     if (sel == 4 || sel == 5) {
         o = x64_lower_mk(sel == 4 ? RE_OP_UMULH : RE_OP_IMULH);
         o.out = hi;

@@ -120,5 +120,6 @@ bool re_go_seed(re_fscan_t *scan, const re_vec_t *syms, uint64_t text_end, re_ar
         if (n->va > f->va && f->va + f->size > n->va)
             f->size = (uint32_t)(n->va - f->va);
     }
+    re_func_link(scan);
     return true;
 }

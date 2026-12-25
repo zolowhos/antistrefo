@@ -10,6 +10,7 @@
 #include "cli/cmds/edit/re_config_cmd.h"
 #include "cli/cmds/edit/re_tc_cmd.h"
 #include "cli/cmds/edit/re_user_cmd.h"
+#include "cli/cmds/find/re_algo_cmd.h"
 #include "cli/cmds/re_analyze_cmd.h"
 #include "cli/cmds/re_cmds.h"
 #include "cli/cmds/re_cmds3.h"
@@ -63,6 +64,8 @@ static const re_cmd_t kCommands[] = {
      re_cmd_disasm, true, false, false},
     {"decompile", "one function as C-like source, with its calls named",
      "decompile <file> [addr] [--engine old|new]", re_cmd_decompile, true, false, false},
+    {"algos", "ciphers, hashes, checksums and compression, with the functions that use them",
+     "algos <file> [name]", re_cmd_algos, true, false, false},
     {"regions", "classify each window as code, data, rdata or pad, with evidence", "regions <file>",
      re_cmd_regions, true, false, false},
     {"analyze", "every pass over one file, with per pass timing and what it could not tell",
@@ -346,9 +349,10 @@ static bool apply_flag(re_ctx_t *ctx, re_str_t a, const char *val, re_err_t *err
         RE_ERR_SETF(err, RE_E_USAGE, "expected a number, got %s", val);
         return false;
     }
-    if (re_str_starts_cstr(a, "--limit"))
+    if (re_str_starts_cstr(a, "--limit")) {
         ctx->limit = (size_t)n;
-    else if (re_str_starts_cstr(a, "--offset"))
+        ctx->limit_given = true;
+    } else if (re_str_starts_cstr(a, "--offset"))
         ctx->offset = (size_t)n;
     else if (is_context)
         ctx->context = (size_t)n;
@@ -362,6 +366,7 @@ static bool apply_flag(re_ctx_t *ctx, re_str_t a, const char *val, re_err_t *err
 bool re_cmd_parse(re_ctx_t *ctx, int argc, char **argv, int *first_positional, re_err_t *err) {
     ctx->out = RE_FMT_OUT_JSON;
     ctx->limit = 200;
+    ctx->limit_given = false;
     ctx->offset = 0;
     ctx->context = 0;
     ctx->off = 0;
@@ -403,6 +408,14 @@ bool re_cmd_parse(re_ctx_t *ctx, int argc, char **argv, int *first_positional, r
     }
     *first_positional = pos;
     return true;
+}
+
+bool re_ctx_window(const re_ctx_t *ctx, size_t total, size_t *from, size_t *to) {
+    *from = ctx->offset < total ? ctx->offset : total;
+    *to = total;
+    if (ctx->limit_given && ctx->limit < total - *from)
+        *to = *from + ctx->limit;
+    return ctx->limit_given || ctx->offset;
 }
 
 const char *re_cmd_positional(int argc, char **argv, int from) {

@@ -13,6 +13,7 @@ extern "C" {
 #include <stddef.h>
 #include <stdint.h>
 
+#include "features/algo/re_algo.h"
 #include "features/code/re_code.h"
 #include "features/code/re_func.h"
 #include "features/code/re_jtable.h"
@@ -108,6 +109,7 @@ typedef struct re_analysis_s {
     re_strings_t strs;
     re_vec_t jtables; // re_jtable_t
     re_vec_t regions; // re_region_t
+    re_vec_t tables;  // re_algo_hit_t, known constant tables by address, set on opening
     re_vec_t gosyms;  // re_gosym_t, what the Go function table named
     re_goinfo_t go;   // the table's own shape, zeroed when there is none
     size_t go_named;  // functions a Go symbol table named
@@ -134,6 +136,10 @@ void re_analysis_init(re_analysis_t *an, re_arena_t *a);
 // can sit mapped without retaining multi-GB analysis structures. Returns false
 // only when the file could not be opened.
 bool re_analysis_open(re_analysis_t *an, re_arena_t *a, const char *path);
+
+// The same, reading a private copy of the file, so an analysis kept open for a long time
+// does not stop anyone rebuilding it. The copy lives in the arena and counts against it.
+bool re_analysis_open_copy(re_analysis_t *an, re_arena_t *a, const char *path);
 
 // Run every not-yet-run pass through `last` inclusive, in order. Safe to call
 // repeatedly. Returns false when the context is not open; a pass that skips or

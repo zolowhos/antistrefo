@@ -7,7 +7,6 @@
 
 void re_input_init(re_input_t *in) {
     in->n = 0;
-    in->sticky_escape = false;
 }
 
 void re_input_feed(re_input_t *in, const uint8_t *p, size_t n) {
@@ -118,23 +117,17 @@ static bool decode_tilde(uint32_t p0, re_ev_t *out) {
         case 6:
             out->key = RE_KEY_PGDN;
             break;
-        case 11:
-        case 15:
-            out->key = RE_KEY_F1;
-            break;
-        case 17:
-        case 18:
-        case 19:
-        case 20:
-        case 21:
-            out->key = RE_KEY_F1 + (p0 - 10u);
-            break;
-        case 23:
-        case 24:
-            out->key = RE_KEY_F12;
-            break;
         default:
-            return false;
+            // F1 to F12 skip 16 and 22, which is where the keyboard had a gap.
+            if (p0 >= 11u && p0 <= 15u)
+                out->key = RE_KEY_F1 + (p0 - 11u);
+            else if (p0 >= 17u && p0 <= 21u)
+                out->key = RE_KEY_F1 + (p0 - 12u);
+            else if (p0 == 23u || p0 == 24u)
+                out->key = RE_KEY_F1 + (p0 - 13u);
+            else
+                return false;
+            break;
     }
     return true;
 }
@@ -163,10 +156,24 @@ static bool decode_letter(uint8_t fin, re_ev_t *out) {
         case 'Z':
             out->key = RE_KEY_STAB;
             break;
+        case 'P':
+        case 'Q':
+        case 'R':
+        case 'S':
+            out->key = RE_KEY_F1 + (uint32_t)(fin - 'P');
+            break;
         default:
             return false;
     }
     return true;
+}
+
+// The second parameter of a key sequence is one more than its modifier bits.
+static void decode_mods(const uint32_t *p, size_t count, re_ev_t *out) {
+    uint32_t m = count > 1 && p[1] ? p[1] - 1u : 0u;
+    out->shift = (m & 1u) != 0;
+    out->alt = (m & 2u) != 0;
+    out->ctrl = (m & 4u) != 0;
 }
 
 // Decode a complete CSI or SS3 sequence. Anything this does not model is refused, and
@@ -184,6 +191,7 @@ static bool decode_seq(const uint8_t *b, size_t len, re_ev_t *out) {
     // rather than an event with no kind that a caller will act on.
     if (decode_letter(b[len - 1], out)) {
         out->kind = RE_EV_KEY;
+        decode_mods(params, count, out);
         return true;
     }
     if (b[len - 1] != '~')
@@ -191,6 +199,7 @@ static bool decode_seq(const uint8_t *b, size_t len, re_ev_t *out) {
     if (!decode_tilde(params[0], out))
         return false;
     out->kind = RE_EV_KEY;
+    decode_mods(params, count, out);
     return true;
 }
 
@@ -228,10 +237,12 @@ static size_t decode_utf8(const uint8_t *b, size_t n, re_ev_t *out) {
 }
 
 // ESC, then a byte. If that byte can continue a sequence the sequence is decoded;
-// otherwise the two bytes are read as Alt and that key. A bare Escape and Alt-Escape
-// are indistinguishable without a timing rule this decoder does not have, and Alt is
-// assumed because a bare Escape still leaves the view when it is the same number.
+// otherwise the two bytes are read as Alt and that key. An ESC with nothing after it is
+// left where it is: only the reader knows whether more is coming, and it calls
+// re_input_flush when not.
 static size_t decode_escape(const uint8_t *b, size_t n, re_ev_t *out) {
+    if (n < 2)
+        return 0;
     uint8_t nxt = b[1];
     if (nxt == '[' || nxt == 'O') {
         size_t len = seq_len(b, n);
@@ -257,6 +268,7 @@ static size_t decode_one(const uint8_t *b, size_t n, re_ev_t *out) {
     if (c == 0x0d || c == 0x0a) {
         out->kind = RE_EV_KEY;
         out->key = RE_KEY_ENTER;
+        out->ctrl = c == 0x0a; // Enter sends a return, and with Ctrl held a line feed
         return 1;
     }
     if (c == 0x09) {
@@ -300,12 +312,24 @@ bool re_input_next(re_input_t *in, re_ev_t *out) {
     }
 }
 
+bool re_input_flush(re_input_t *in, re_ev_t *out) {
+    if (!in->n || in->buf[0] != 0x1b)
+        return false;
+    *out = (re_ev_t){0};
+    if (in->n == 1u) {
+        out->kind = RE_EV_KEY;
+        out->key = RE_KEY_ESCAPE;
+    }
+    in->n = 0;
+    return out->kind != RE_EV_NONE;
+}
+
 bool re_input_is_click(const re_ev_t *ev) {
     if (!ev || ev->kind != RE_EV_MOUSE || !ev->press)
         return false;
-    // Bit 5 is a move and bit 6 is the wheel. Both set press in the report, and
-    // treating either as a click would load a file when the reader scrolled.
-    if ((ev->button & 96u) != 0)
+    // Bit 5 is a move, bit 6 is the wheel and bit 7 is a side button. All of them set
+    // press in the report, and none of them is the button that activates a control.
+    if ((ev->button & 224u) != 0)
         return false;
     return (ev->button & 3u) == RE_MOUSE_LEFT;
 }

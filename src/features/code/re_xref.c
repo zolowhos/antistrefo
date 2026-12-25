@@ -153,6 +153,14 @@ typedef struct {
     re_vec_t strings; // named_t
 } xr_ctx_t;
 
+// The text at va. The first instructions of a function are often printable bytes, a row of
+// pushes reads AWAVAUATUWVSH, and that is no text.
+static const named_t *find_text(const xr_ctx_t *x, uint64_t va) {
+    const named_t *n = find_named(&x->strings, va);
+    long i = n ? re_func_index_of(x->scan, va) : -1;
+    return i >= 0 && re_func_at(x->scan, (size_t)i)->va == va ? NULL : n;
+}
+
 // Every flag that applies to a target. A target can be several things at once:
 // an import slot also lives in .rdata, and reporting only one would understate
 // what the reference is. A target nothing is known about is OUTSIDE, which is the
@@ -170,7 +178,7 @@ static void classify(const xr_ctx_t *x, re_xref_t *r) {
     if (n) {
         r->name = n->name;
         r->flags |= is_import ? RE_XRF_IMPORT : RE_XRF_EXPORT;
-    } else if ((n = find_named(&x->strings, r->to)) != NULL) {
+    } else if ((n = find_text(x, r->to)) != NULL) {
         r->name = n->name;
         r->flags |= RE_XRF_STRING;
     }
@@ -199,7 +207,7 @@ static void scan_ptr_tables(xr_ctx_t *x, re_arena_t *a, re_xrefset_t *out) {
             re_xref_t r;
             if (!read_ptr_at(x->pe, x->code->img, va, &ptr))
                 continue;
-            n = find_named(&x->strings, ptr);
+            n = find_text(x, ptr);
             if (!n)
                 continue;
             r.from = va;
@@ -207,7 +215,8 @@ static void scan_ptr_tables(xr_ctx_t *x, re_arena_t *a, re_xrefset_t *out) {
             r.kind = RE_XR_DATA;
             classify(x, &r);
             r.flags |= RE_XRF_STRING | RE_XRF_DATA;
-            r.name = n->name;
+            if (!(r.flags & (RE_XRF_IMPORT | RE_XRF_EXPORT)))
+                r.name = n->name;
             if (in_bss(x->pe, ptr))
                 r.flags |= RE_XRF_GLOBAL_SLOT;
             RE_VEC_PUSH(&out->fwd, a, r);
@@ -350,7 +359,7 @@ static void classify_image(const xr_ctx_t *x, re_xref_t *r) {
     } else if ((n = find_named(&x->exports, r->to)) != NULL) {
         r->name = n->name;
         r->flags |= RE_XRF_EXPORT;
-    } else if ((n = find_named(&x->strings, r->to)) != NULL) {
+    } else if ((n = find_text(x, r->to)) != NULL) {
         r->name = n->name;
         r->flags |= RE_XRF_STRING;
     }

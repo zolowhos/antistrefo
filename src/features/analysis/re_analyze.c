@@ -12,6 +12,7 @@
 #include "features/data/re_vtable.h"
 #include "features/golang/re_go_wire.h"
 #include "features/pe/re_format.h"
+#include "features/stub/re_stub.h"
 #include "utils/sys/re_err.h"
 #include "utils/sys/re_time.h"
 
@@ -53,14 +54,15 @@ static void finished(re_pass_stat_t *st) {
 }
 
 static void run_format(re_analysis_t *an, re_pass_stat_t *st) {
-    st->count = an->pe.n_sec;
+    bool elf = an->image.kind == RE_IMAGE_ELF64;
+    st->count = elf ? re_image_n_sec(&an->image) : an->pe.n_sec;
     st->ran = true;
-    if (!an->pe.valid)
+    if (!an->pe.valid && !elf)
         st->skip = RE_PASS_SKIP_UNSUPPORTED;
 }
 
 static void run_funcs(re_analysis_t *an, re_arena_t *a, re_pass_stat_t *st) {
-    if (!an->has_pe) {
+    if (!an->has_pe && an->image.kind != RE_IMAGE_ELF64) {
         st->skip = RE_PASS_SKIP_UNSUPPORTED;
         return;
     }
@@ -115,7 +117,7 @@ static void run_symbols(re_analysis_t *an, re_arena_t *a, re_pass_stat_t *st) {
     re_vec_init(&an->gosyms, sizeof(re_gosym_t));
     an->go_named = 0;
     memset(&an->go, 0, sizeof(an->go));
-    if (!an->has_pe) {
+    if (!an->has_pe && an->image.kind != RE_IMAGE_ELF64) {
         st->skip = RE_PASS_SKIP_UNSUPPORTED;
         return;
     }
@@ -159,7 +161,8 @@ static void run_xrefs(re_analysis_t *an, re_arena_t *a, re_pass_stat_t *st) {
         st->skip = RE_PASS_SKIP_UNSUPPORTED;
         return;
     }
-    re_xref_build(&an->code, &an->scan, &an->pe, a, &an->xs);
+    // Through the image, so an ELF gets its import and symbol names too.
+    re_xref_build_image(&an->code, &an->scan, &an->image, a, &an->xs);
     st->count = RE_VEC_LEN(&an->xs.fwd);
     st->ran = true;
     if (an->xs.n_indirect)
@@ -277,7 +280,7 @@ static void run_flirt(re_analysis_t *an, re_arena_t *a, re_pass_stat_t *st) {
     an->sigstat.skipped = 0;
     // The pass loads the built in set only, so what the set holds is what it counts
     // as the database the later passes had available.
-    an->sigstat.before = re_flirt_builtin(a, &an->sigs);
+    an->sigstat.before = re_flirt_builtin(a, an->image.machine, &an->sigs);
     re_sigdb_build(a, &an->sigs, &an->sigdb);
     if (!an->has_code) {
         st->skip = RE_PASS_SKIP_NO_DECODER;
@@ -285,6 +288,7 @@ static void run_flirt(re_analysis_t *an, re_arena_t *a, re_pass_stat_t *st) {
         return;
     }
     an->named = re_flirt_name_all(&an->sigdb, &an->code, &an->scan);
+    an->named += re_stub_name_all(&an->code, &an->scan, a);
     st->count = an->named;
     finished(st);
 }
@@ -298,6 +302,7 @@ void re_analysis_init(re_analysis_t *an, re_arena_t *a) {
     re_vec_init(&an->sigs, sizeof(re_sig_t));
     re_vec_init(&an->gosyms, sizeof(re_gosym_t));
     re_vec_init(&an->notes, sizeof(re_note_t));
+    re_vec_init(&an->tables, sizeof(re_algo_hit_t));
     re_strings_init(&an->strs);
 }
 
@@ -348,11 +353,8 @@ static void run_pass(re_analysis_t *an, re_arena_t *a, re_pass_t pass) {
     st->ms = elapsed_since(t0);
 }
 
-bool re_analysis_open(re_analysis_t *an, re_arena_t *a, const char *path) {
-    re_analysis_init(an, a);
-    an->path = re_str(re_arena_strdup(a, path));
-    if (re_file_open(path, a, &an->file) != RE_OK)
-        return false;
+// Everything after the bytes are in reach. Closes the file itself when it fails.
+static bool open_bound(re_analysis_t *an, re_arena_t *a) {
     {
         re_err_code_t ie = re_image_open(an->file.whole, a, &an->image);
         const re_pe_t *p = re_image_pe(&an->image);
@@ -365,12 +367,18 @@ bool re_analysis_open(re_analysis_t *an, re_arena_t *a, const char *path) {
             an->has_pe = p->valid;
         }
         if (an->image.kind != RE_IMAGE_NONE) {
+            re_algo_tables(&an->image, a, &an->tables);
             const char *arch = re_disasm_for_machine(an->image.machine);
             const re_disasm_t *dis = arch ? re_disasm_find(arch) : NULL;
             an->has_code = re_code_from_image(&an->code, an->file.whole, &an->image, dis, a);
             if (!an->has_code && dis && an->code.n_code) {
                 re_file_close(&an->file);
                 return false;
+            }
+            if (!p) {
+                uint64_t lo = 0, hi = an->image.base;
+                re_code_window(&an->code, &lo, &hi);
+                re_image_fill_pe(&an->image, hi, &an->pe);
             }
         }
     }
@@ -382,6 +390,21 @@ bool re_analysis_open(re_analysis_t *an, re_arena_t *a, const char *path) {
     if (an->has_code)
         re_deep_attach(an);
     return true;
+}
+
+bool re_analysis_open(re_analysis_t *an, re_arena_t *a, const char *path) {
+    re_analysis_init(an, a);
+    an->path = re_str(re_arena_strdup(a, path));
+    return re_file_open(path, a, &an->file) == RE_OK && open_bound(an, a);
+}
+
+bool re_analysis_open_copy(re_analysis_t *an, re_arena_t *a, const char *path) {
+    re_analysis_init(an, a);
+    an->path = re_str(re_arena_strdup(a, path));
+    if (re_file_open(path, a, &an->file) != RE_OK)
+        return false;
+    re_file_detach(&an->file, a); // no room for a copy leaves it mapped, which still works
+    return open_bound(an, a);
 }
 
 bool re_analysis_ensure(re_analysis_t *an, re_pass_t last) {

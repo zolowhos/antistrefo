@@ -6,6 +6,8 @@
 
 #include "utils/json/re_jr.h"
 #include "cli/cmds/re_cmds.h"
+#include "mcp/re_mcp_db.h"
+#include "mcp/session/re_mcp_session.h"
 
 #include <cstdio>
 #include <cstring>
@@ -406,6 +408,23 @@ void finish_capture(re_ctx_t *ctx, const re_cmd_t *cmd, const char *path, char *
     *is_error = rc != 0;
 }
 
+// Hands the command's borrowed analysis back on every way out of a tool call.
+struct Lease {
+    re_mcp_lease_t held = {nullptr};
+    Lease() = default;
+    Lease(const Lease &) = delete;
+    Lease &operator=(const Lease &) = delete;
+    ~Lease() { re_mcp_return(&held); }
+};
+
+// The path a close_database call is about to close, copied because closing clears it.
+const char *closing_path(const re_cmd_t *cmd, int argc, char **argv, re_arena_t *a) {
+    if (!re_str_eq_cstr(re_str(cmd->name), "close_database"))
+        return NULL;
+    const char *p = re_mcp_db_path(argc > 0 ? argv[0] : NULL);
+    return p ? re_arena_strdup(a, p) : NULL;
+}
+
 void mcp_run_tool(const re_cmd_t *cmd, const char *path, const re_jr_t *args, re_arena_t *a,
                   re_strbuf_t *out, bool *is_error) {
     char tok[8][24];
@@ -414,8 +433,12 @@ void mcp_run_tool(const re_cmd_t *cmd, const char *path, const re_jr_t *args, re
     re_ctx_t ctx;
     re_err_t err;
     re_arena_t work;
+    Lease lease;
+    const char *closing = closing_path(cmd, argc, argv, a);
     int first = 0;
     std::memset(&ctx, 0, sizeof(ctx));
+    ctx.lend = re_mcp_lend;
+    ctx.lease = &lease.held;
     re_arena_init(&work, 0);
     ctx.arena = &work;
     ctx.err = &err;
@@ -434,6 +457,10 @@ void mcp_run_tool(const re_cmd_t *cmd, const char *path, const re_jr_t *args, re
     }
     if (ctx.ida_shape) {
         finish_capture(&ctx, cmd, path, argv, argc, out, is_error, &err);
+        if (!*is_error && re_str_eq_cstr(re_str(cmd->name), "open_database"))
+            re_mcp_session_warm(path);
+        if (!*is_error && closing)
+            re_mcp_session_drop(closing);
     } else {
         const char *file = cmd->needs_path ? (first < argc ? argv[first] : path) : NULL;
         if (cmd->needs_path && !file) {

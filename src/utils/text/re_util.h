@@ -28,6 +28,7 @@ extern "C" {
 #include "utils/sys/re_fsave.h"
 #include "utils/sys/re_log.h"
 #include "utils/sys/re_path.h"
+#include "utils/sys/re_stamp.h"
 #include "utils/sys/re_thread.h"
 #include "utils/sys/re_time.h"
 #include "utils/text/re_fmt.h"

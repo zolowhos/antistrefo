@@ -130,6 +130,34 @@ static void check_sym_elf(void) {
     re_arena_free(&a);
 }
 
+// Records nest and repeat: a function, two shorter ones inside it, and a second record
+// for the first part of the outer one. Three numbers a row: where to ask, and the record
+// that has to come back, or zeros for none.
+static void check_nested(void) {
+    static const uint64_t kAt[8] = {0x130, 0x140, 0x100, 0x200, 0x110, 0x120, 0x100, 0x180};
+    static const uint64_t kAsk[24] = {
+        0x0FF, 0,     0,     0x100, 0x100, 0x180, 0x115, 0x110, 0x120, 0x120, 0x100, 0x180,
+        0x13F, 0x130, 0x140, 0x150, 0x100, 0x180, 0x1FF, 0x100, 0x200, 0x200, 0,     0,
+    };
+    re_arena_t a;
+    re_image_t im;
+    memset(&im, 0, sizeof(im));
+    re_arena_init(&a, 4096);
+    re_vec_init(&im.bounds, sizeof(re_image_bound_t));
+    for (int i = 0; i < 8; i += 2) {
+        re_image_bound_t b = {kAt[i], kAt[i + 1], 0};
+        RE_CHECK(RE_VEC_PUSH(&im.bounds, &a, b));
+    }
+    re_image_index_bounds(&im);
+    for (int i = 0; i < 24; i += 3) {
+        re_image_bound_t b = {0, 0, 0};
+        RE_CHECK(re_image_bound_covering(&im, kAsk[i], &b) == (kAsk[i + 2] != 0));
+        RE_CHECK_EQ_HEX(b.va, kAsk[i + 1]);
+        RE_CHECK_EQ_HEX(b.end, kAsk[i + 2]);
+    }
+    re_arena_free(&a);
+}
+
 static void check_coff(void) {
     uint8_t img[IMG_BYTES + 32];
     re_arena_t a;
@@ -202,6 +230,7 @@ static void check_fixture(void) {
 int main(void) {
     check_min_elf();
     check_sym_elf();
+    check_nested();
     check_coff();
     check_fixture();
     return re_test_report("image");

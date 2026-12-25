@@ -11,9 +11,15 @@
 #include <string.h>
 
 #if defined(_WIN32)
+#    include <share.h>
 #    include <windows.h>
 #    define RE_FSEEK _fseeki64
 #else
+#    include <errno.h>
+#    include <fcntl.h>
+#    include <unistd.h>
+#    include <sys/file.h>
+#    include <sys/stat.h>
 #    define RE_FSEEK fseeko
 #endif
 
@@ -31,12 +37,43 @@ static bool copy_path(char *dst, size_t cap, const char *src, const char *suffix
     return true;
 }
 
+// Open the temp file for this writer alone, or not at all.
+#if defined(_WIN32)
+static FILE *open_exclusive(const char *tmp) {
+    return _fsopen(tmp, "wb", _SH_DENYWR);
+}
+#else
+// The lock has to be on the file the name still refers to: another writer may have
+// renamed the one opened here into place while this one waited for it. A file system
+// without locks is used as it was before there were any.
+static bool lock_named(int fd, const char *tmp) {
+    struct stat mine;
+    struct stat named;
+    if (flock(fd, LOCK_EX | LOCK_NB) != 0 && errno != ENOTSUP && errno != ENOLCK)
+        return false;
+    return fstat(fd, &mine) == 0 && stat(tmp, &named) == 0 && mine.st_dev == named.st_dev &&
+           mine.st_ino == named.st_ino;
+}
+
+static FILE *open_exclusive(const char *tmp) {
+    int fd = open(tmp, O_WRONLY | O_CREAT, 0666);
+    FILE *fp = NULL;
+    if (fd < 0)
+        return NULL;
+    if (lock_named(fd, tmp) && ftruncate(fd, 0) == 0)
+        fp = fdopen(fd, "wb");
+    if (!fp)
+        close(fd);
+    return fp;
+}
+#endif
+
 bool re_fsave_open(re_fsave_t *s, const char *path) {
     memset(s, 0, sizeof(*s));
     if (!path || !copy_path(s->dst, sizeof(s->dst), path, "") ||
         !copy_path(s->tmp, sizeof(s->tmp), path, ".tmp"))
         return false;
-    s->fp = fopen(s->tmp, "wb");
+    s->fp = open_exclusive(s->tmp);
     s->ok = s->fp != NULL;
     return s->ok;
 }
@@ -78,25 +115,40 @@ static bool replace_file(const char *from, const char *to) {
 #endif
 }
 
+// Windows cannot rename an open file and POSIX must not let the lock go first: a writer
+// that took it between the close and the rename would truncate what is about to land.
 bool re_fsave_commit(re_fsave_t *s) {
+    bool held = s->fp != NULL;
     bool ok = s->ok && s->fp && fflush((FILE *)s->fp) == 0;
+#if defined(_WIN32)
     if (s->fp && fclose((FILE *)s->fp) != 0)
         ok = false;
     s->fp = NULL;
+#endif
     if (ok)
         ok = replace_file(s->tmp, s->dst);
-    if (!ok)
+    if (!ok && held)
         remove(s->tmp);
+    if (s->fp)
+        fclose((FILE *)s->fp);
+    s->fp = NULL;
     s->ok = ok;
     return ok;
 }
 
+// A writer that never got the temp file leaves it alone: it belongs to someone else.
 void re_fsave_abort(re_fsave_t *s) {
-    if (s->fp)
+    if (s->fp) {
+#if defined(_WIN32)
         fclose((FILE *)s->fp);
+        remove(s->tmp);
+#else
+        remove(s->tmp);
+        fclose((FILE *)s->fp);
+#endif
+    }
     s->fp = NULL;
     s->ok = false;
-    remove(s->tmp);
 }
 
 bool re_fsave_patch(const char *path, uint64_t off, const void *p, size_t n) {

@@ -33,10 +33,11 @@ typedef struct re_ctx {
     re_out_fmt_t out;
     size_t limit; // default 200, the agent context guard
     size_t offset;
-    size_t context; // neighbor strings on each side, 0 when not asked
-    uint64_t off;   // hexdump offset
-    uint64_t len;   // hexdump length
-    re_str_t regex; // empty when no filter was given
+    bool limit_given; // --limit was on the command line, so limit is not the default
+    size_t context;   // neighbor strings on each side, 0 when not asked
+    uint64_t off;     // hexdump offset
+    uint64_t len;     // hexdump length
+    re_str_t regex;   // empty when no filter was given
     bool has_regex;
     re_str_t pattern; // literal substring filter (strings); empty when unused
     bool has_pattern;
@@ -54,6 +55,12 @@ typedef struct re_ctx {
     // requirement: without it the command builds its own. A command may only use it
     // when an->path matches the file it was asked about.
     struct re_analysis_s *session;
+    // The MCP server's analysis cache, NULL everywhere else. The first command that needs
+    // a function table asks for the file it was given and gets the analysis back, already
+    // checked against the files on disk and held for this one command; session is then
+    // set to it. NULL back means do the work here. lease is the lender's own record.
+    struct re_analysis_s *(*lend)(void *lease, const char *path);
+    void *lease;
     // When true, ida-mcp compatible tools omit schema antistrefo/1 and emit the
     // upstream result object (or string) alone. Set by the MCP tool runner only.
     bool ida_shape;
@@ -88,6 +95,11 @@ void *re_ctx_out(const re_ctx_t *ctx);
 // Parse the flags every command shares. Returns false and fills err on a bad flag,
 // so a command only ever sees the positional path.
 bool re_cmd_parse(re_ctx_t *ctx, int argc, char **argv, int *first_positional, re_err_t *err);
+
+// The window [*from, *to) of a list that comes back whole unless the caller asks for
+// less: --offset skips and --limit caps, and the default limit does not apply. Returns
+// true when the caller did ask, so the reply can say what it left out.
+bool re_ctx_window(const re_ctx_t *ctx, size_t total, size_t *from, size_t *to);
 
 // The first positional argument at or after from, or NULL. A command receives the
 // file as argv[0] and then the remaining tokens *including any flags*, so a

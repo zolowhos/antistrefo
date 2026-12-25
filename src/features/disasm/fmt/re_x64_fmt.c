@@ -112,9 +112,11 @@ static unsigned vec_reg_size(const x64_fctx_t *c, const char *s) {
 
 static unsigned gp_reg_size(const x64_fctx_t *c, const char *s) {
     bool frac;
+    unsigned n;
     if (sc_eq(s, "bd") || sc_eq(s, "wd"))
         return 4;
-    return code_size(c, s, &frac);
+    n = code_size(c, s, &frac);
+    return (c->in->m32 && n > 4u) ? 4u : n; // no general register is wider in 32-bit mode
 }
 
 static unsigned mem_size(const x64_fctx_t *c, const char *s) {
@@ -131,6 +133,12 @@ static void put_imm(re_strbuf_t *o, const x64_fctx_t *c, const char *s) {
     const x64_insn_t *in = c->in;
     uint64_t v = (uint64_t)in->imm;
     unsigned w;
+    if (sc_eq(s, "f")) { // a far pointer: the selector lies behind the offset
+        unsigned at = in->opsize == 2u ? 16u : 32u;
+        re_strbuf_appendf(o, "0x%x:0x%llx", (unsigned)((v >> at) & 0xFFFFu),
+                          (unsigned long long)(v & ((1ull << at) - 1u)));
+        return;
+    }
     if (sc_eq(s, "2")) {
         v = in->cls == XC_IW_IB ? in->imm2 : (((uint64_t)in->imm >> 8) & 0xFFu);
         w = 1;
@@ -165,6 +173,13 @@ static void put_mask(re_strbuf_t *o, const x64_fctx_t *c) {
 
 // Fixed operands: the constant one, the counter, the port, the stack top and the rest.
 static bool put_fixed(re_strbuf_t *o, const x64_fctx_t *c, const char *t) {
+    for (unsigned i = 0; i < 6u; i++) {
+        const char *s = kSeg[i];
+        if ((char)(t[0] | 0x20) == s[0] && t[1] == 'S' && t[2] == '\0') {
+            re_strbuf_puts(o, s);
+            return true;
+        }
+    }
     if (sc_eq(t, "1"))
         re_strbuf_puts(o, "0x1");
     else if (sc_eq(t, "AL"))
@@ -177,10 +192,6 @@ static bool put_fixed(re_strbuf_t *o, const x64_fctx_t *c, const char *t) {
         re_strbuf_puts(o, "st");
     else if (sc_eq(t, "STi"))
         re_strbuf_appendf(o, (c->in->modrm & 7u) ? "st(%u)" : "st", c->in->modrm & 7u);
-    else if (sc_eq(t, "FS"))
-        re_strbuf_puts(o, "fs");
-    else if (sc_eq(t, "GS"))
-        re_strbuf_puts(o, "gs");
     else if (sc_eq(t, "XMM0"))
         re_strbuf_puts(o, "xmm0");
     else
@@ -363,6 +374,8 @@ static void put_prefixes(re_strbuf_t *o, const x64_fctx_t *c) {
 }
 
 static unsigned eff_osz(const x64_insn_t *in, const x64_form_t *f) {
+    if (in->m32)
+        return in->opsize; // the 64-bit defaults are 64-bit mode's
     if (f->fl & XF_F64)
         return 8;
     if (f->fl & XF_D64)
@@ -399,6 +412,8 @@ void x64_fmt_insn(const x64_insn_t *in, uint64_t addr, re_strbuf_t *o) {
         ops = "Zv,Av";
     } else if (in->map == 0 && in->opcode == 0xE3u && in->addrsize == 4u) {
         mn = "jecxz";
+    } else if (in->map == 0 && in->opcode == 0xE3u && in->addrsize == 2u) {
+        mn = "jcxz";
     } else if (in->map == 1 && in->opcode == 0x0Fu && !in->vex) {
         mn = x64_3dnow_name((uint8_t)in->imm);
     }
@@ -413,10 +428,9 @@ void x64_fmt_insn(const x64_insn_t *in, uint64_t addr, re_strbuf_t *o) {
 
 // The vtable entry: the projected record carries its own bytes, and decoding them again
 // recovers every field the projection has no room for.
-void x64_render(const re_insn_t *in, re_arena_t *a, re_strbuf_t *out) {
+void x64_render(const re_insn_t *in, bool m32, re_strbuf_t *out) {
     x64_insn_t x;
-    (void)a;
-    if (!in->size || !x64_decode(in->raw, in->size, in->addr, &x)) {
+    if (!in->size || !x64_decode(in->raw, in->size, in->addr, m32, &x)) {
         re_strbuf_puts(out, "(bad)");
         return;
     }

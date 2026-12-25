@@ -106,20 +106,30 @@ static bool cie_encoding(re_span_t sec, uint64_t body, uint64_t end, uint8_t *en
     return at <= end;
 }
 
+// One record covers a whole PLT section. Every entry there is a stub of its own, and
+// taking the section for one function hides all of them.
+static bool is_plt(const re_image_sec_t *s) {
+    return s->name[0] == '.' && s->name[1] == 'p' && s->name[2] == 'l' && s->name[3] == 't';
+}
+
 static bool push_fde(re_image_t *im, re_arena_t *a, uint64_t va, uint64_t n) {
     re_image_bound_t b;
     bool exec = false;
     if (n == 0)
         return true;
-    for (size_t i = 0; i < RE_VEC_LEN(&im->sections) && !exec; i++) {
+    for (size_t i = 0; i < RE_VEC_LEN(&im->sections); i++) {
         const re_image_sec_t *s = RE_VEC_PTR(&im->sections, re_image_sec_t, i);
-        if ((s->flags & RE_IMAGE_EXEC) && va >= s->va && va - s->va < s->virt_n)
-            exec = true;
+        if (!(s->flags & RE_IMAGE_EXEC) || va < s->va || va - s->va >= s->virt_n)
+            continue;
+        if (is_plt(s))
+            return true;
+        exec = true;
     }
     if (!exec)
         return true;
     b.va = va;
     b.end = va + n;
+    b.reach = 0;
     return RE_VEC_PUSH(&im->bounds, a, b);
 }
 

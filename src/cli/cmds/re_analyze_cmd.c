@@ -152,7 +152,7 @@ int re_cmd_analyze(re_ctx_t *ctx, const char *path, int argc, char **argv) {
     // The session cache, when there is one, is only used if it is the file that was
     // asked about. A stale cache would answer about the wrong binary, which is worse
     // than doing the work again.
-    if (ctx->session && re_str_eq_cstr(ctx->session->path, path)) {
+    if (re_prep_session(ctx, path)) {
         if (re_analysis_run_all(ctx->session)) {
             an = ctx->session;
             reused = true;
@@ -179,7 +179,7 @@ int re_cmd_analyze(re_ctx_t *ctx, const char *path, int argc, char **argv) {
     re_jw_ku64(&w, "regions", RE_VEC_LEN(&an->regions));
     re_jw_ku64(&w, "imports", RE_VEC_LEN(&an->pe.imports));
     re_jw_ku64(&w, "exports", RE_VEC_LEN(&an->pe.exports));
-    re_jw_ku64(&w, "signatures", RE_VEC_LEN(&an->sigs));
+    re_jw_ku64(&w, "signatures", an->sigstat.before + an->sigstat.loaded);
     indicators(&w, an);
     quality(&w, an);
     pass_rows(&w, an);

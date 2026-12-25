@@ -34,8 +34,9 @@
 // Size codes: b w d q v(operand size) z(16 or 32) y(32 or 64 by W) t(80 bit) p(far
 // pointer) x(vector length) h(half the vector length) r(quarter) e(eighth) dq(128)
 // qq(256) ss sd sh(scalar float) m(no size: lea, the descriptor tables, the states).
-// Immediates: Ib Iw Id Iz Iv, and Is: an imm8 sign extended to the operand size.
-// Fixed words: 1 AL CL DX ST STi FS GS XMM0.
+// Immediates: Ib Iw Id Iz Iv, Is: an imm8 sign extended to the operand size, and If: a
+// far pointer, selector and offset.
+// Fixed words: 1 AL CL DX ST STi ES CS SS DS FS GS XMM0.
 
 // Encoding spaces a form exists in.
 #define XS_L 1u
@@ -121,6 +122,7 @@ typedef struct {
 } x64_ftab_t;
 
 extern const x64_ftab_t x64_tab0;   // the one byte map
+extern const x64_ftab_t x64_tab0m;  // the one byte map, 32-bit mode only
 extern const x64_ftab_t x64_tab87;  // the x87 escapes D8..DF
 extern const x64_ftab_t x64_tab1;   // the 0F map, integer and system
 extern const x64_ftab_t x64_tab1s;  // the 0F map, SSE and its VEX and EVEX forms

@@ -186,7 +186,9 @@ build, which is what makes "check the catalog" trustworthy rather than aspiratio
    are the primary exploit. Every byte access goes through `re_read`/`re_rd*`, which
    return failure or zero past the end. No raw pointer arithmetic into file data.
 3. **mmap, never read the whole file.** `CreateFileMapping`/`MapViewOfFile`, with
-   `mmap` under `#ifdef` for POSIX.
+   `mmap` under `#ifdef` for POSIX. One exception: an analysis the MCP server keeps
+   between calls holds a copy (`re_file_detach`), because Windows refuses to let a
+   linker overwrite a file that is mapped.
 4. **One command table drives both the CLI and MCP.** A single table of
    `{name, summary, args, entry, schema}` feeds argv parsing and `tools/list`, so
    the two surfaces cannot drift.

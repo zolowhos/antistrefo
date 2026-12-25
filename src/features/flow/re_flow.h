@@ -122,6 +122,7 @@ size_t re_flow_apply(re_ir_func_t *f, re_code_t *code, re_arena_t *a, re_flow_st
 // that dispatches through it, when the scan found one. A block whose dispatch
 // was bound becomes a plain jump to the table's first case, which is what lets
 // the graph, the scoreboard and the report agree that a switch was recovered.
+// re_cfg_build links the cases it can place itself, and those blocks are left alone.
 // Returns how many dispatches were bound.
 size_t re_flow_cfg_jtables(re_cfg_t *g, const re_code_t *c, const re_vec_t *jtables, re_arena_t *a);
 #ifdef __cplusplus

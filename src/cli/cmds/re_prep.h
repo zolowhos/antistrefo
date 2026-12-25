@@ -14,6 +14,8 @@ extern "C" {
 
 #include "features/analysis/re_analyze.h"
 #include "features/code/re_code.h"
+#include "features/code/re_func.h"
+#include "features/code/re_xref.h"
 #include "features/lib/re_flirt.h"
 #include "features/meta/re_disasm.h"
 #include "features/pe/re_pe.h"
@@ -35,6 +37,25 @@ bool re_prepare(re_ctx_t *ctx, const char *path, re_file_t *f, re_pe_t *pe, re_c
 // answer to a question about the section table.
 bool re_prepare_loose(re_ctx_t *ctx, const char *path, re_file_t *f, re_pe_t *pe, re_code_t *code);
 
+// The analysis already held for exactly this file, asking the lender for it when there is
+// one, or NULL. Borrowed: it is never closed here, and nothing allocated for one command
+// may be stored in it.
+re_analysis_t *re_prep_session(re_ctx_t *ctx, const char *path);
+
+// re_prepare plus the function table, and the reference index when xs is not NULL. The
+// MCP server lends the analysis it keeps, so nothing is scanned again; every other
+// caller scans the file here. The copies are the caller's, but the vectors in them may
+// be the lender's: read them, and call re_prep_own before changing any.
+bool re_prep_scan(re_ctx_t *ctx, const char *path, re_file_t *f, re_pe_t *pe, re_code_t *code,
+                  re_fscan_t *scan, re_xrefset_t *xs);
+
+// The same, always from the file itself.
+bool re_prep_fresh(re_ctx_t *ctx, const char *path, re_file_t *f, re_pe_t *pe, re_code_t *code,
+                   re_fscan_t *scan, re_xrefset_t *xs);
+
+// Give this command its own function table, edge list and coverage map to change.
+bool re_prep_own(re_ctx_t *ctx, re_code_t *code, re_fscan_t *scan);
+
 // The analysis of path: the borrowed session when it is this file, the .asdb when one
 // is valid, and a fresh entry tier run otherwise. The caller closes it with
 // re_analysis_close when it is not the session. NULL when path is not a binary.
@@ -49,7 +70,7 @@ void re_envelope(re_jw_t *w, const char *tool, re_span_t img, const re_pe_t *pe)
 // when it has one and then from the built in signatures plus one file when a path is
 // given. Every surface that shows a function name goes through here, so the report, the
 // graph and the view cannot disagree about what a function is called. Returns how many it
-// named.
+// named. A table that came from the lender is already named, and is only counted.
 size_t re_prep_names(re_ctx_t *ctx, const char *path, const char *sigfile, re_code_t *code,
                      re_fscan_t *scan, re_flirt_load_stat_t *stat);
 

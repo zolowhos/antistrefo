@@ -53,6 +53,11 @@ typedef struct {
     size_t rejected;    // unwind entries the deep tier refused as forged
     size_t rounds;      // gap sweep rounds run
     uint32_t entry_rva; // the image entry, flagged RE_FUNC_ENTRY when walked
+    uint32_t self;      // the function being walked, which owns the edges it meets
+    bool x86;           // a 32-bit PE, which has no table of functions: see re_walk32.h
+    re_vec_t later;     // uint64_t, forward jumps not yet judged: target << 1 | tail
+    re_vec_t ptrs;      // uint64_t, code addresses that instructions or data hold
+    uint64_t *fixed;    // one bit per code byte where the loader adjusts an address, or NULL
 } walk_t;
 
 // Append one address to a vector, through the arena the walk was given.
@@ -91,3 +96,12 @@ int re_trick_step(walk_t *w, const re_insn_t *in, uint64_t *to);
 // functions the entry passes missed or mis-sized and returns how many it added.
 size_t re_fdeep_pdata(walk_t *w);
 size_t re_fdeep_gaps(walk_t *w);
+
+// Trust for one unwind entry, given the last one trusted, or NULL. False for a forged one.
+bool re_fdeep_trusted(walk_t *w, const re_pe_unwind_t *u, const re_pe_unwind_t *prev);
+
+// The last pass of either tier. A walk that ran across a function before its turn came has
+// claimed its bytes, and junk in a protected image runs across real ones. Where the
+// exception table states that a function starts there, it gets a record all the same, and
+// the transfers of its instructions. Needs w->out sorted; returns how many it appended.
+size_t re_walk_stated(walk_t *w);

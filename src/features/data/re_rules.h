@@ -1,7 +1,7 @@
 // re_rules.h - capability detection over static facts. The capa-lite layer.
 // Module: feature (C11).
 // Owns: the rule table, signal evaluation, and finding emission.
-// Depends: re_pe, re_strings, re_json, re_hash. No I/O, no code body analysis.
+// Depends: re_pe, re_strings, re_json, re_algo. No I/O, no code body analysis.
 #pragma once
 
 #include <stdbool.h>
@@ -24,6 +24,7 @@ typedef enum {
     RE_SIG_OVERLAY,         // data after the last section that is not a signature
     RE_SIG_THIN_IMPORTS,    // fewer than num imported symbols yet many strings
     RE_SIG_KERNEL,          // the image is a native subsystem driver
+    RE_SIG_ALGO,            // a table of a cipher, a hash or a key scheme is in the image
 } re_sig_kind_t;
 
 typedef struct {

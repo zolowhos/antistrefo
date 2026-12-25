@@ -112,6 +112,18 @@ static void draw_menu(re_screen_t *s, re_layout_t *L, const frame_t *f) {
     re_screen_put(s, 0, last, f->tr, (uint8_t)RE_ST_NONE, RE_SCREEN_ZONE_NONE);
 }
 
+// The first tab to draw so that the active one fits in what is left of the row.
+static size_t first_tab(const re_layout_t *L, uint16_t room) {
+    size_t used = 0, i = L->active_tab < L->n_tabs ? L->active_tab : 0u;
+    for (size_t at = i + 1u; at > 0; at--) {
+        size_t w = re_tui_cols(L->tabs[at - 1u] ? L->tabs[at - 1u] : "") + 2u;
+        used += w + (at - 1u == i ? 3u : 1u);
+        if (used >= room)
+            return at - 1u == i ? i : at;
+    }
+    return 0;
+}
+
 // The page row. The list title fills the left pane's edge, and the pages start at the
 // split so the bar under them lines up with the names.
 static void draw_pages(re_screen_t *s, re_layout_t *L, uint16_t split, const frame_t *f) {
@@ -125,7 +137,9 @@ static void draw_pages(re_screen_t *s, re_layout_t *L, uint16_t split, const fra
     cx = dash_n(s, 1, cx, (uint16_t)(split > cx ? (unsigned)(split - cx) : 0u), split, f->h);
     uint8_t first = RE_SCREEN_ZONE_NONE;
     uint8_t drawn = 0;
-    for (size_t i = 0; i < L->n_tabs && cx + 4u < last; i++) {
+    size_t from = L->tabs && L->n_tabs ? first_tab(L, (uint16_t)(last - cx)) : 0u;
+    L->tab_first = (uint8_t)from;
+    for (size_t i = from; i < L->n_tabs && cx + 4u < last; i++) {
         const char *label = L->tabs && L->tabs[i] ? L->tabs[i] : "";
         size_t lc = re_tui_cols(label);
         uint16_t gap = (i == L->active_tab) ? 3u : 1u;
@@ -277,6 +291,7 @@ uint16_t re_layout_compose(re_screen_t *s, re_layout_t *L) {
     L->open_zone = RE_SCREEN_ZONE_NONE;
     L->tab_zone = RE_SCREEN_ZONE_NONE;
     L->tabs_drawn = 0;
+    L->tab_first = 0;
     L->row_zone = RE_SCREEN_ZONE_NONE;
     L->rows_drawn = 0;
     L->split = 0;

@@ -4,7 +4,9 @@
 // Depends: re_rules.h only. Whole image analysis, never code bodies.
 #include "features/data/re_rules.h"
 
+#include "features/algo/re_algo.h"
 #include "features/data/re_triage.h"
+#include "features/image/re_image.h"
 #include "utils/text/re_hex.h"
 #include "utils/text/re_str.h"
 #include "utils/text/re_strbuf.h"
@@ -59,12 +61,10 @@ static const re_signal_t kUnbackedAllocSigs[] = {
 };
 
 static const re_signal_t kCryptoSigs[] = {
-    {RE_SIG_CONST, NULL, 0x67452301u},     // MD5 and SHA-1 init constants
-    {RE_SIG_CONST, NULL, 0x6a09e667u},     // SHA-256 init
-    {RE_SIG_CONST, NULL, 0x5a827999u},     // SHA-1 round constant
-    {RE_SIG_CONST, NULL, 0xedb88320u},     // CRC-32 table polynomial
-    {RE_SIG_BYTES, "expand 32-byte k", 0}, // ChaCha20 and Salsa20
-    {RE_SIG_BYTES, "AES", 0},
+    {RE_SIG_ALGO, NULL, 0},            // a cipher's or a hash's own table
+    {RE_SIG_CONST, NULL, 0x67452301u}, // MD5 and SHA-1 init constants
+    {RE_SIG_CONST, NULL, 0x6a09e667u}, // SHA-256 init
+    {RE_SIG_CONST, NULL, 0x5a827999u}, // SHA-1 round constant
 };
 
 static const re_signal_t kNetworkSigs[] = {
@@ -132,8 +132,9 @@ static const re_rule_t kRules[] = {
     {"unbacked-alloc", "Unbacked executable memory",
      "allocates and fills memory that has no file backing", 1, 6, kUnbackedAllocSigs,
      sizeof(kUnbackedAllocSigs) / sizeof(kUnbackedAllocSigs[0]), false},
-    {"crypto", "Cryptographic implementation", "carries crypto constants or a known cipher marker",
-     1, 6, kCryptoSigs, sizeof(kCryptoSigs) / sizeof(kCryptoSigs[0]), false},
+    {"crypto", "Cryptographic implementation",
+     "carries the constants of a cipher or a cryptographic hash", 1, 6, kCryptoSigs,
+     sizeof(kCryptoSigs) / sizeof(kCryptoSigs[0]), false},
     {"network", "Network capability", "performs outbound network activity", 1, 6, kNetworkSigs,
      sizeof(kNetworkSigs) / sizeof(kNetworkSigs[0]), false},
     {"credential-access", "Credential material access",
@@ -180,11 +181,17 @@ const re_rule_t *re_rule_find(const char *id) {
     return NULL;
 }
 
+// The name without the A or W that tells the two text forms of one Windows call apart.
+static re_str_t any_text(re_str_t s) {
+    bool ends = s.n > 1 && (s.p[s.n - 1] == 'A' || s.p[s.n - 1] == 'W');
+    bool after = ends && s.p[s.n - 2] >= 'a' && s.p[s.n - 2] <= 'z';
+    return re_strn(s.p, after ? s.n - 1 : s.n);
+}
+
 static bool has_import(const re_pe_t *pe, const char *name) {
-    re_str_t want = re_str(name);
+    re_str_t want = any_text(re_str(name));
     for (size_t i = 0; i < RE_VEC_LEN(&pe->syms); i++) {
-        const re_str_t *s = RE_VEC_PTR(&pe->syms, re_str_t, i);
-        if (re_str_ieq_cstr(*s, want.p))
+        if (re_str_icmp(any_text(*RE_VEC_PTR(&pe->syms, re_str_t, i)), want) == 0)
             return true;
     }
     return false;
@@ -194,8 +201,6 @@ static bool has_bytes(const re_strings_t *st, const char *needle) {
     re_str_t want = re_str(needle);
     for (size_t i = 0; i < RE_VEC_LEN(&st->hits); i++) {
         const re_str_hit_t *h = RE_VEC_PTR(&st->hits, re_str_hit_t, i);
-        if (re_str_ieq_cstr(h->text, want.p))
-            continue;
         if (h->text.n >= want.n) {
             for (size_t k = 0; k + want.n <= h->text.n; k++) {
                 bool hit = true;
@@ -211,6 +216,25 @@ static bool has_bytes(const re_strings_t *st, const char *needle) {
         }
     }
     return false;
+}
+
+// The first table that belongs to a cipher, a hash or a key scheme. A checksum or a
+// compressor has tables too, and says nothing about secrets.
+static const re_algo_hit_t *crypto_table(re_span_t img, const re_pe_t *pe, re_arena_t *a) {
+    static const char *const kKinds[] = {"cipher", "hash", "mac", "public key"};
+    re_image_t im;
+    re_vec_t hits;
+    if (!re_image_bind_pe(&im, img, pe, a))
+        return NULL;
+    re_algo_tables(&im, a, &hits);
+    for (size_t i = 0; i < RE_VEC_LEN(&hits); i++) {
+        const re_algo_hit_t *h = RE_VEC_PTR(&hits, re_algo_hit_t, i);
+        for (size_t k = 0; k < sizeof(kKinds) / sizeof(kKinds[0]); k++) {
+            if (re_str_eq_cstr(re_str(h->kind), kKinds[k]))
+                return h;
+        }
+    }
+    return NULL;
 }
 
 static bool has_const(re_span_t img, uint32_t v) {
@@ -244,8 +268,11 @@ static bool overlay_is_suspicious(const re_pe_t *pe) {
     return pe->n_dirs <= RE_PE_DD_SECURITY || pe->dd_size[RE_PE_DD_SECURITY] == 0;
 }
 
-static bool fire(re_span_t img, const re_pe_t *pe, const re_strings_t *st, const re_signal_t *s) {
+static bool fire(re_span_t img, const re_pe_t *pe, const re_strings_t *st, const re_signal_t *s,
+                 re_arena_t *a) {
     switch (s->kind) {
+        case RE_SIG_ALGO:
+            return crypto_table(img, pe, a) != NULL;
         case RE_SIG_IMPORT:
             return has_import(pe, s->arg);
         case RE_SIG_STRING:
@@ -276,12 +303,29 @@ static bool fire(re_span_t img, const re_pe_t *pe, const re_strings_t *st, const
     return false;
 }
 
+// As much of the text as fits, ended where the text ends.
+static void copy_out(const re_strbuf_t *sb, char *buf, size_t cap) {
+    size_t n = 0;
+    while (sb->p && n + 1 < cap && n < sb->len) {
+        buf[n] = sb->p[n];
+        n++;
+    }
+    buf[n] = '\0';
+}
+
 // A short, checkable description of which signal fired, so the agent can go
 // verify it rather than trusting the verdict blindly.
-static void evidence_of(re_arena_t *a, const re_signal_t *s, char *buf, size_t cap) {
+static void evidence_of(re_arena_t *a, re_span_t img, const re_pe_t *pe, const re_signal_t *s,
+                        char *buf, size_t cap) {
+    const re_algo_hit_t *h = s->kind == RE_SIG_ALGO ? crypto_table(img, pe, a) : NULL;
     re_strbuf_t sb;
     re_strbuf_init(&sb, a);
     switch (s->kind) {
+        case RE_SIG_ALGO:
+            if (h)
+                re_strbuf_appendf(&sb, "%s %s at 0x%llx", h->algo, h->what,
+                                  (unsigned long long)h->va);
+            break;
         case RE_SIG_IMPORT:
         case RE_SIG_STRING:
         case RE_SIG_BYTES:
@@ -300,9 +344,7 @@ static void evidence_of(re_arena_t *a, const re_signal_t *s, char *buf, size_t c
             re_strbuf_puts(&sb, "present");
             break;
     }
-    for (size_t i = 0; sb.p && i + 1 < cap && i < sb.len; i++)
-        buf[i] = sb.p[i];
-    buf[cap - 1] = '\0';
+    copy_out(&sb, buf, cap);
 }
 
 static void push_finding(re_arena_t *a, re_vec_t *out, const re_rule_t *r, const char *evid) {
@@ -326,7 +368,7 @@ size_t re_rules_eval(re_span_t img, const re_pe_t *pe, const re_strings_t *st, r
         const re_signal_t *fired = NULL;
         size_t hits = 0;
         for (size_t j = 0; j < r->n_sigs; j++) {
-            if (fire(img, pe, st, &r->sigs[j])) {
+            if (fire(img, pe, st, &r->sigs[j], a)) {
                 hits++;
                 if (!fired)
                     fired = &r->sigs[j];
@@ -338,14 +380,12 @@ size_t re_rules_eval(re_span_t img, const re_pe_t *pe, const re_strings_t *st, r
         if (!matched)
             continue;
         if (fired) {
-            evidence_of(a, fired, evid, sizeof(evid));
+            evidence_of(a, img, pe, fired, evid, sizeof(evid));
         } else {
             re_strbuf_t all;
             re_strbuf_init(&all, a);
             re_strbuf_appendf(&all, "all %zu signals present", r->n_sigs);
-            for (size_t k = 0; all.p && k + 1 < sizeof(evid) && k < all.len; k++)
-                evid[k] = all.p[k];
-            evid[sizeof(evid) - 1] = '\0';
+            copy_out(&all, evid, sizeof(evid));
         }
         push_finding(a, out, r, evid);
     }

@@ -23,6 +23,10 @@ extern "C" {
 
 #define RE_MAX_INSN_LEN 16
 
+// How an instruction stops the processor, when it does. A trap is also what compilers
+// pad with, so bytes after one can still belong to the function; after a stop they do not.
+enum { RE_HALT_NONE = 0, RE_HALT_TRAP, RE_HALT_STOP };
+
 typedef struct {
     uint64_t addr;
     uint8_t size;
@@ -34,6 +38,7 @@ typedef struct {
     bool is_call;
     bool is_return;
     bool is_conditional; // branch that falls through as well as jumping
+    uint8_t halt;        // RE_HALT_*, stated by the backend and never read off insn_id
     bool rip_rel;        // the memory operand is RIP relative
     bool has_target;     // target is meaningful
     bool has_mem;        // mem is the effective address of the memory operand
@@ -84,6 +89,11 @@ typedef struct {
 // code asks what an instruction is through these, never through a private macro.
 #define RE_INSN_MAP(i) ((unsigned)(((i)->insn_id >> 8) & 0xFFu))
 #define RE_INSN_OPCODE(i) ((unsigned)((i)->insn_id & 0xFFu))
+
+// Set on an id that is a backend's own number rather than an x86 opcode. The two ranges
+// overlap (ARM64's csinc is 0x10B, which is ud2), so without it a test for one x86
+// instruction matches an unrelated one. No x86 map reaches this bit.
+#define RE_INSN_ID_NATIVE 0x8000u
 
 typedef struct re_disasm {
     void *ctx;

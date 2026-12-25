@@ -55,8 +55,9 @@ static dx_cond_t rel(dx_fn_t *x, dx_val_t l, dx_val_t r, uint8_t op, uint8_t w, 
     c.r = dx_paren(x, &rw, DX_P_SHIFT);
     c.op = op;
     // An unsigned ordering against a constant prints the constant unsigned: x <= -0x20
-    // is true C for the same thing, but nobody reads it as 0xFFFFFFFFFFFFFFE0.
-    if (!sgn && op != DX_EQ && op != DX_NE && rw.cst && dx_sext(rw.c, w) < 0)
+    // is true C for the same thing, but nobody reads it as 0xFFFFFFFFFFFFFFE0. Under 32
+    // bits it has to: a uint8_t promotes to int, and no such int equals -1.
+    if (!sgn && (w < 4 || (op != DX_EQ && op != DX_NE)) && rw.cst && dx_sext(rw.c, w) < 0)
         c.r = dx_text(x->a, DX_P_PRIMARY, w, "0x%llX",
                       (unsigned long long)rw.c & (w >= 8 ? ~0ull : (1ull << (8u * w)) - 1u))
                   .s;
@@ -143,7 +144,9 @@ dx_cond_t dx_flag_cond(dx_em_t *e, unsigned cc) {
             // test x, -1 at the operand's width tests x itself
             bool all = f->r.cst && ((uint64_t)f->r.c & ones) == ones;
             if (!f->same && !all) {
-                dx_val_t l = dx_width(x, f->l, f->w, false), r = dx_width(x, f->r, f->w, false);
+                dx_val_t l = f->l, r = dx_width(x, f->r, f->w, false);
+                if (!r.cst || f->w >= 4) // a small mask leaves nothing of the bits above it
+                    l = dx_width(x, l, f->w, false);
                 v = dx_text(x->a, DX_P_BAND, f->w, "%s & %s", dx_paren(x, &l, DX_P_BAND),
                             dx_paren(x, &r, DX_P_EQ));
                 if (r.cst)
@@ -162,6 +165,10 @@ dx_cond_t dx_flag_cond(dx_em_t *e, unsigned cc) {
             if (cc == RE_CC_JB || cc == RE_CC_JAE)
                 return rel(x, f->l, dx_cst(0, f->w), cc == RE_CC_JB ? DX_NE : DX_EQ, f->w, false);
             return raw(kRaw[cc]);
+        case RE_SETF_NEG: // the carry says whether there was anything to negate
+            if (cc == RE_CC_JB || cc == RE_CC_JAE)
+                cc = cc == RE_CC_JB ? RE_CC_JNE : RE_CC_JE;
+            return zero_cond(x, f->l, cc, f->w, false);
         default:
             if (f->kind == RE_SETF_ADD && f->ab && (cc == RE_CC_JB || cc == RE_CC_JAE)) {
                 dx_val_t cf = dx_carry(e);

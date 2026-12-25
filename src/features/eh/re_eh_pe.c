@@ -4,7 +4,7 @@
 // Depends: re_eh_priv.h. A chained unwind entry has no language data here.
 #include "features/eh/re_eh_priv.h"
 
-static bool data_off(const re_image_t *im, uint32_t unwind, uint64_t *out) {
+bool re_eh_pe_data(const re_image_t *im, uint32_t unwind, uint64_t *out) {
     uint64_t off = 0;
     uint8_t ver = 0;
     uint8_t count = 0;
@@ -63,7 +63,7 @@ re_eh_st_t re_eh_pe(const re_image_t *im, re_arena_t *a, re_vec_t *out) {
         const re_pe_unwind_t *u = RE_VEC_PTR(&pe->unwind, re_pe_unwind_t, i);
         uint64_t off = 0;
         re_eh_st_t st;
-        if (u->end <= u->begin || !data_off(im, u->unwind, &off))
+        if (u->end <= u->begin || !re_eh_pe_data(im, u->unwind, &off))
             continue;
         st = one(im, im->base + u->begin, im->base + u->end, off, a, out);
         if (st == RE_EH_OOM)

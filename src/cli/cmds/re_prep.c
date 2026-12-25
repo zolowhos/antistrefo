@@ -6,18 +6,40 @@
 
 #include "features/analysis/re_alt.h"
 #include "features/analysis/re_analyze.h"
+#include "features/code/find/re_callers.h"
 #include "features/code/re_func.h"
 #include "features/golang/re_gopath.h"
 #include "features/lib/re_sigfile.h"
 #include "features/pe/re_format.h"
 #include "features/pe/re_pe.h"
+#include "features/stub/re_stub.h"
 #include "utils/text/re_hex.h"
 #include "utils/text/re_strbuf.h"
+
+#include <string.h>
 
 // Which registered backend an image's machine field asks for. Mapping lives in
 // re_disasm_for_machine so analyze and the commands cannot drift apart.
 static const char *backend_for(uint16_t machine) {
     return re_disasm_for_machine(machine);
+}
+
+// A Linux file for the commands that decode. They read the header record for the machine
+// and for where the image lies, so those fields are filled in from the ELF; its tables
+// stay empty and valid stays false, because there is no PE to have any.
+static bool prepare_elf(re_ctx_t *ctx, re_file_t *f, re_pe_t *pe, re_code_t *code) {
+    re_image_t *im = (re_image_t *)re_arena_calloc(ctx->arena, 1, sizeof(*im));
+    const char *arch;
+    uint64_t lo = 0;
+    uint64_t hi = 0;
+    if (!im || re_image_open(f->whole, ctx->arena, im) != RE_OK || im->kind != RE_IMAGE_ELF64)
+        return false;
+    arch = backend_for(im->machine);
+    if (!arch || !re_code_from_image(code, f->whole, im, re_disasm_find(arch), ctx->arena))
+        return false;
+    re_code_window(code, &lo, &hi);
+    re_image_fill_pe(im, hi, pe);
+    return true;
 }
 
 // The shared body of the two preps. need_decoder is the line between them: a command
@@ -36,6 +58,8 @@ static bool prepare(re_ctx_t *ctx, const char *path, re_file_t *f, re_pe_t *pe, 
     }
     e = re_pe_parse(f->whole, ctx->arena, pe);
     if (e != RE_OK) {
+        if (need_decoder && prepare_elf(ctx, f, pe, code))
+            return true;
         RE_ERR_SETF(ctx->err, e, "cannot parse %s", path);
         return false;
     }
@@ -52,10 +76,71 @@ static bool prepare(re_ctx_t *ctx, const char *path, re_file_t *f, re_pe_t *pe, 
     return true;
 }
 
-re_analysis_t *re_prep_analysis(re_ctx_t *ctx, const char *path, re_arena_t *own) {
-    re_analysis_t *an;
+re_analysis_t *re_prep_session(re_ctx_t *ctx, const char *path) {
+    if (!path)
+        return NULL;
+    if (!ctx->session && ctx->lend)
+        ctx->session = ctx->lend(ctx->lease, path);
     if (ctx->session && re_str_eq_cstr(ctx->session->path, path))
-        return re_analysis_run_all(ctx->session) ? ctx->session : NULL;
+        return ctx->session;
+    return NULL;
+}
+
+bool re_prep_fresh(re_ctx_t *ctx, const char *path, re_file_t *f, re_pe_t *pe, re_code_t *code,
+                   re_fscan_t *scan, re_xrefset_t *xs) {
+    if (!re_prepare(ctx, path, f, pe, code))
+        return false;
+    re_func_scan(code, ctx->arena, scan);
+    if (xs)
+        re_xref_build_image(code, scan, code->image, ctx->arena, xs);
+    return true;
+}
+
+// The shell's session is left out on purpose. It is not checked against the file on
+// disk, and the shell has always answered these commands from the file as it is now.
+bool re_prep_scan(re_ctx_t *ctx, const char *path, re_file_t *f, re_pe_t *pe, re_code_t *code,
+                  re_fscan_t *scan, re_xrefset_t *xs) {
+    re_analysis_t *an = ctx->lend ? re_prep_session(ctx, path) : NULL;
+    // A file these commands refuse has to be refused the same way, so it takes the
+    // ordinary road to its error message.
+    if (!an || !an->has_code)
+        return re_prep_fresh(ctx, path, f, pe, code, scan, xs);
+    memset(f, 0, sizeof(*f)); // no mapping of its own, so closing it does nothing
+    f->path = re_span(an->path.p, an->path.n);
+    f->whole = an->file.whole;
+    f->size = an->file.size;
+    *pe = an->pe;
+    *code = an->code;
+    *scan = an->scan;
+    if (xs)
+        *xs = an->xs;
+    return true;
+}
+
+static bool own_vec(re_vec_t *v, re_arena_t *a) {
+    void *p = re_arena_memdup(a, v->base, v->len * v->esz);
+    if (!p)
+        return false;
+    v->base = (unsigned char *)p;
+    v->cap = v->len; // the next push moves it, still inside this arena
+    return true;
+}
+
+bool re_prep_own(re_ctx_t *ctx, re_code_t *code, re_fscan_t *scan) {
+    uint64_t *bits = (uint64_t *)re_arena_memdup(ctx->arena, code->bits, code->n_words * 8u);
+    if (!bits || !own_vec(&scan->funcs, ctx->arena) || !own_vec(&scan->edges, ctx->arena))
+        return false;
+    code->bits = bits;
+    code->arena = ctx->arena;
+    if (code->starts)
+        code->starts = (uint64_t *)re_arena_memdup(ctx->arena, code->starts, code->n_words * 8u);
+    return true;
+}
+
+re_analysis_t *re_prep_analysis(re_ctx_t *ctx, const char *path, re_arena_t *own) {
+    re_analysis_t *an = re_prep_session(ctx, path);
+    if (an)
+        return re_analysis_run_all(an) ? an : NULL;
     an = (re_analysis_t *)re_arena_alloc(own, sizeof(*an));
     if (!an || !re_analysis_open(an, own, path) || !re_analysis_run_all(an))
         return NULL;
@@ -106,12 +191,26 @@ static size_t name_from_image(re_ctx_t *ctx, re_code_t *code, re_fscan_t *scan) 
     return re_symbols_apply(scan, &syms);
 }
 
+// The lent analysis was named when it was opened, and holds the reader's renames. It
+// recorded the size of the set that did it, also when it came from a database.
+static size_t count_names(const re_analysis_t *an, re_flirt_load_stat_t *stat) {
+    size_t named = an->go_named + an->named;
+    if (stat)
+        *stat = an->sigstat;
+    for (size_t i = 0; i < RE_VEC_LEN(&an->scan.funcs); i++)
+        named += re_str_eq_cstr(re_func_at(&an->scan, i)->module, "alt") ? 1u : 0u;
+    return named;
+}
+
 size_t re_prep_names(re_ctx_t *ctx, const char *path, const char *sigfile, re_code_t *code,
                      re_fscan_t *scan, re_flirt_load_stat_t *stat) {
     re_vec_t sigs;
     re_sigdb_t db;
     re_alt_t alt;
-    size_t named = name_from_image(ctx, code, scan);
+    size_t named;
+    if (ctx->lend && ctx->session && !sigfile && ctx->session->scan.funcs.base == scan->funcs.base)
+        return count_names(ctx->session, stat);
+    named = name_from_image(ctx, code, scan);
     if (stat) {
         stat->before = 0;
         stat->loaded = 0;
@@ -119,11 +218,14 @@ size_t re_prep_names(re_ctx_t *ctx, const char *path, const char *sigfile, re_co
         stat->skipped = 0;
     }
     re_vec_init(&sigs, sizeof(re_sig_t));
-    re_flirt_builtin(ctx->arena, &sigs);
+    re_flirt_builtin(ctx->arena, code->image ? code->image->machine : 0u, &sigs);
+    if (stat)
+        stat->before = RE_VEC_LEN(&sigs);
     if (sigfile)
         re_sigfile_load(ctx->arena, sigfile, &sigs, stat);
     re_sigdb_build(ctx->arena, &sigs, &db);
     named += re_flirt_name_all(&db, code, scan);
+    named += re_stub_name_all(code, scan, ctx->arena);
     // User renames in "<path>.alt" win over image and signature names.
     re_alt_init(&alt, ctx->arena);
     if (path && re_alt_load(&alt, path))
@@ -219,7 +321,6 @@ bool re_pick_func_at(re_ctx_t *ctx, const re_fscan_t *scan, const re_pe_t *pe, c
                      uint64_t *at_out, const re_func_t **out) {
     uint64_t at = 0;
     long fi;
-    re_pe_unwind_t u;
     if (pos) {
         if (!re_parse_addr(ctx, re_str(pos), pe, &at))
             return false;
@@ -232,19 +333,7 @@ bool re_pick_func_at(re_ctx_t *ctx, const re_fscan_t *scan, const re_pe_t *pe, c
     }
     if (at_out)
         *at_out = at;
-    if (at >= pe->image_base && (at - pe->image_base) < pe->size_of_image &&
-        re_pe_unwind_covering(pe, (uint32_t)(at - pe->image_base), &u)) {
-        uint64_t begin = pe->image_base + re_pe_unwind_fn_begin(&u);
-        fi = re_func_index_of(scan, begin);
-        if (fi >= 0) {
-            const re_func_t *f = re_func_at(scan, (size_t)fi);
-            if (f && f->va == begin) {
-                *out = f;
-                return true;
-            }
-        }
-    }
-    fi = re_func_index_of(scan, at);
+    fi = re_func_home(scan, pe, at);
     if (fi < 0) {
         RE_ERR_SETF(ctx->err, RE_E_USAGE, "no function at 0x%llx", (unsigned long long)at);
         return false;

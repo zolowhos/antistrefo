@@ -180,7 +180,7 @@ void dx_link(dx_fn_t *x) {
         }
 }
 
-bool dx_build(dx_fn_t *x) {
+bool dx_cut(dx_fn_t *x) {
     uint64_t lo = 0;
     uint8_t *marks = dx_walk(x, &lo);
     size_t n = RE_VEC_LEN(&x->insns);
@@ -193,7 +193,11 @@ bool dx_build(dx_fn_t *x) {
     if (!x->b)
         return false;
     x->nreal = x->nb = cut(x, marks, lo);
-    if (!lower_all(x))
+    return true;
+}
+
+bool dx_build(dx_fn_t *x) {
+    if (!dx_cut(x) || !lower_all(x))
         return false;
     for (uint32_t k = 0; k < x->nreal; k++)
         terminate(x, k);

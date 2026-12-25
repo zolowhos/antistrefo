@@ -31,6 +31,7 @@ typedef struct {
     re_arena_t *arena;
     re_vec_t *sites;        // re_dc_site_t: output line to instruction address, or NULL
     const re_fscan_t *scan; // the function table, for callee names and noreturn; or NULL
+    const re_vec_t *tables; // what re_algo_tables found, to name what is indexed; or NULL
 } re_decomp_t;
 
 // Write f as C-like source to out: blocks are lifted to the IR, values are propagated

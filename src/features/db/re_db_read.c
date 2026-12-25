@@ -3,6 +3,7 @@
 // Owns: re_db_open validation, section and record access, and re_db_load_pass.
 // Depends: re_db_priv.h, re_buf, re_hash. Every byte is read through re_rd* on the mapping.
 #include "features/db/re_db_priv.h"
+#include "features/lib/re_flirt.h"
 
 #include <stddef.h>
 #include <string.h>
@@ -105,6 +106,14 @@ bool re_db_open(re_db_t *db, const char *path, re_span_t src, re_arena_t *a, re_
     return true;
 }
 
+bool re_db_current(const re_db_t *db) {
+    re_span_t r;
+    return db && db->ok && (db->flags & RE_DB_COMPLETE) != 0 &&
+           db->sec[RE_DBS_SUMMARY].count >= RE_DBV_COUNT &&
+           re_db_rec(db, RE_DBS_SUMMARY, 8u, RE_DBV_SIG_SET, &r) &&
+           re_db_f64(r, 0) == re_flirt_builtin_id();
+}
+
 void re_db_close(re_db_t *db) {
     if (!db || !db->ok)
         return;
@@ -168,6 +177,7 @@ static bool load_funcs(const re_db_t *db, re_analysis_t *an) {
         if (!RE_VEC_PUSH(&an->scan.funcs, an->arena, f))
             return false;
     }
+    re_func_link(&an->scan);
     return true;
 }
 
@@ -183,7 +193,7 @@ static bool host_le(void) {
 // in range, or a forged file would hand undefined values to every consumer.
 static bool layout_edges(void) {
     return host_le() && sizeof(re_edge_t) == RE_DB_EDGE_REC && offsetof(re_edge_t, kind) == 16u &&
-           offsetof(re_edge_t, has_to) == 17u;
+           offsetof(re_edge_t, has_to) == 17u && offsetof(re_edge_t, func) == 20u;
 }
 
 static bool decode_edges(const re_db_t *db, re_vec_t *v, re_arena_t *a) {
@@ -196,6 +206,7 @@ static bool decode_edges(const re_db_t *db, re_vec_t *v, re_arena_t *a) {
         e.to = re_db_f64(r, 8);
         e.kind = re_db_f8(r, 16);
         e.has_to = re_db_f8(r, 17) != 0;
+        e.func = re_db_f32(r, 20);
         if (!RE_VEC_PUSH(v, a, e))
             return false;
     }

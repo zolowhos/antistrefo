@@ -181,6 +181,15 @@ static bool carries(uint8_t k) {
     return k == RE_OP_INTADD || k == RE_OP_INTSUB || k == RE_OP_INTMUL || k == RE_OP_INTSHL;
 }
 
+// Whether C's int holds just what a w byte register would after a bitwise k of the two, so
+// that no cast is needed to say so. A constant here prints as the bits it has at w.
+static bool fits(uint8_t k, const dx_val_t *l, const dx_val_t *r, uint8_t w) {
+    bool fl = l->cst || (!l->sg && l->nw <= w), fr = r->cst || (!r->sg && r->nw <= w);
+    if (w >= 4)
+        return false;
+    return k == RE_OP_INTAND ? fl || fr : (k == RE_OP_INTOR || k == RE_OP_INTXOR) && fl && fr;
+}
+
 static dx_val_t bin_text(dx_em_t *e, const bin_t *t, dx_val_t l, dx_val_t r, uint8_t w) {
     dx_fn_t *x = e->x;
     const char *sym = t->sym;
@@ -234,6 +243,8 @@ static dx_val_t bin_text(dx_em_t *e, const bin_t *t, dx_val_t l, dx_val_t r, uin
     v.nw = maxu8(4, maxu8(l.cst ? 0 : l.nw, r.cst ? 0 : r.nw));
     if (v.nw > 8)
         v.nw = 8;
+    if (fits(t->op, &l, &r, w))
+        v.nw = w;
     return dx_mix(e, v, &l, &r);
 }
 
@@ -264,8 +275,9 @@ static bool identity(dx_em_t *e, const re_ir_op_t *op, uint8_t k, dx_val_t l, dx
 
 static bool image_const(const dx_fn_t *x, const dx_val_t *v) {
     const re_pe_t *pe = re_code_pe(x->code);
-    return v->cst && pe && (uint64_t)v->c >= pe->image_base &&
-           (uint64_t)v->c < pe->image_base + pe->size_of_image;
+    if (!v->cst || !pe)
+        return v->cst && dx_in_image(x, (uint64_t)v->c);
+    return (uint64_t)v->c >= pe->image_base && (uint64_t)v->c < pe->image_base + pe->size_of_image;
 }
 
 // Record the index form of a product or a sum, so a later load or store through it can

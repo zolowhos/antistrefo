@@ -1,6 +1,6 @@
 // re_seeds.h - the start addresses nothing in the image points at with a branch.
 // Module: feature (C11).
-// Owns: import thunks, TLS callbacks, driver dispatch slots, and code pointers.
+// Owns: import thunks, TLS callbacks, driver slots, code pointers, the export table's bytes.
 // Depends: re_code and re_pe. A seed is a candidate, never a function: the walk
 //           still has to decode it before anything is reported.
 #pragma once
@@ -32,6 +32,11 @@ typedef struct {
 // tables rather than over the walk, because these are exactly the functions the
 // walk cannot reach: nothing branches to them.
 void re_seed_collect(const re_pe_t *pe, const re_code_t *code, re_arena_t *a, re_vec_t *out);
+
+// Count the export directory as covered where it is part of a code section: its tables and
+// the names in it. No walk may take those for instructions. Only what the directory itself
+// states is covered, so code that a file hides behind an oversized directory still shows.
+void re_seed_cover_exports(const re_pe_t *pe, re_code_t *code);
 
 // The IRP dispatch slots a driver fills in. A single store into an eight byte slot is
 // a field of some other structure, so only a run of stores into four or more different

@@ -29,7 +29,8 @@ typedef enum {
     XC_IZ,          // imm16 or imm32, no ModRM
     XC_IBS,         // imm8 sign extended to 64 bits
     XC_IV,          // imm16, imm32, or imm64, the last only with REX.W
-    XC_PTR,         // an 8 byte absolute address, no ModRM
+    XC_PTR,         // an absolute address of the address size, no ModRM
+    XC_FAR,         // a far pointer: the offset, then a 16 bit selector
     XC_IW_IB,       // imm16 then imm8, which only enter needs
     XC_MODRM_F6,    // ModRM, then imm8 only when reg selects TEST
     XC_MODRM_F7,    // ModRM, then imm16/32 only when reg selects TEST
@@ -66,7 +67,7 @@ typedef struct {
     uint8_t size;     // bytes consumed from the span
     uint8_t opsize;   // operand size in bytes: 2, 4 or 8
     uint8_t addrsize; // address size in bytes: 4 or 8
-    bool rip_rel;     // the ModRM used RIP relative addressing
+    bool rip_rel;     // mem is known: RIP relative, or an absolute address in 32-bit code
     bool vex;         // encoded with a VEX or EVEX prefix
     bool vex_l;       // the VEX length bit: false is 128 bit, true is 256
     bool vex_w;       // the VEX W bit, which widens the same opcode the way REX.W does
@@ -93,6 +94,7 @@ typedef struct {
     uint8_t imm2;     // the second immediate: enter's nesting level, extrq's index
     uint8_t disp_size;
     uint8_t raw_op0; // the first opcode byte after the prefixes: 0F, C4, C5, 62 or the op
+    bool m32;        // decoded as 32-bit code
 } x64_insn_t;
 
 // The opcode id packs the map so one 16 bit value identifies any encoding.
@@ -109,7 +111,15 @@ typedef struct {
 
 // Decode one instruction from the front of p. Returns false, and writes nothing
 // usable, on a bad opcode or a truncated instruction. Never guesses a length.
-bool x64_decode(const uint8_t *p, size_t n, uint64_t addr, x64_insn_t *out);
+bool x64_decode(const uint8_t *p, size_t n, uint64_t addr, bool m32, x64_insn_t *out);
+
+// 32-bit mode, in re_x64_mode32.c. The class of an opcode that 64-bit mode lacks or reads
+// differently; the displacement and registers of 16-bit addressing; the address of an
+// operand that states it whole; and the short forms rewritten as the general ones.
+bool x64_m32_class(uint8_t op, uint8_t *cls);
+void x64_m32_addr16(const uint8_t *b, size_t *i, x64_insn_t *in);
+void x64_m32_absolute(x64_insn_t *in);
+void x64_m32_widen(x64_insn_t *in);
 
 // Operand and register helpers, so re_x64_decode.c and re_x64_ops.c agree.
 const char *x64_mnem(uint16_t id);
@@ -143,7 +153,7 @@ extern const struct re_disasm re_disasm_x86;
 // integer tranche (shifts, rotates, multiply and divide, the stack forms, the extensions,
 // the bit tests); re_x64_lower_simd.c holds the vector and scalar float forms. The
 // lowering reads the projected record rather than the bytes.
-void x64_render(const re_insn_t *in, re_arena_t *a, re_strbuf_t *out);
+void x64_render(const re_insn_t *in, bool m32, re_strbuf_t *out);
 size_t x64_lower(const re_insn_t *in, re_ir_func_t *f, re_arena_t *a);
 
 // Lowering primitives, in re_x64_lower.c, shared with the other two files so a

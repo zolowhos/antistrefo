@@ -63,7 +63,7 @@ static void emit_func(re_ctx_t *ctx, re_code_t *code, re_jw_t *w, const re_func_
         re_jw_kbool(w, "truncated", true);
     if (f->dispatch)
         re_jw_khex(w, "dispatch", f->dispatch, 16);
-    re_stack_analyze_abi(code, f, ctx->arena, pe ? RE_CC_MS64 : RE_CC_UNKNOWN, &st);
+    re_stack_analyze_abi(code, f, ctx->arena, re_stack_abi_of(code->image), &st);
     re_stack_apply_image(&st, pe);
     re_jw_kcstr(w, "cc", re_cc_name(st.cc));
     re_jw_ku64(w, "params", st.n_params);
@@ -143,19 +143,21 @@ int re_cmd_funcs(re_ctx_t *ctx, const char *path, int argc, char **argv) {
     re_code_t code;
     re_fscan_t scan;
     re_xrefset_t xs;
-    const char *pos;
+    const char *pos = re_cmd_positional(argc, argv, 1);
+    bool by_addr = pos && re_str_looks_like_addr(re_str(pos));
     const re_func_t *one = NULL;
     uint64_t at = 0;
     re_flirt_load_stat_t stat;
     size_t named;
+    bool ok;
     if (re_report_wanted(ctx))
         return re_render_funcs(ctx, path);
-    if (!re_prepare(ctx, path, &f, &pe, &code))
+    // A signature file names functions its own way, so it starts from unnamed ones.
+    ok = pos && !by_addr ? re_prep_fresh(ctx, path, &f, &pe, &code, &scan, &xs)
+                         : re_prep_scan(ctx, path, &f, &pe, &code, &scan, &xs);
+    if (!ok)
         return re_err_exit_code(ctx->err->code);
-    re_func_scan(&code, ctx->arena, &scan);
-    re_xref_build(&code, &scan, &pe, ctx->arena, &xs);
-    pos = re_cmd_positional(argc, argv, 1);
-    if (pos && re_str_looks_like_addr(re_str(pos))) {
+    if (by_addr) {
         if (!re_pick_func_at(ctx, &scan, &pe, pos, &at, &one)) {
             re_file_close(&f);
             return re_err_exit_code(ctx->err->code);
@@ -321,10 +323,8 @@ int re_cmd_xrefs(re_ctx_t *ctx, const char *path, int argc, char **argv) {
     const char *pos = re_cmd_positional(argc, argv, 1);
     bool have = pos != NULL;
     re_jw_t w;
-    if (!re_prepare(ctx, path, &f, &pe, &code))
+    if (!re_prep_scan(ctx, path, &f, &pe, &code, &scan, &xs))
         return re_err_exit_code(ctx->err->code);
-    re_func_scan(&code, ctx->arena, &scan);
-    re_xref_build(&code, &scan, &pe, ctx->arena, &xs);
     if (have && !re_parse_addr(ctx, re_str(pos), &pe, &subject)) {
         re_file_close(&f);
         return re_err_exit_code(RE_E_USAGE);
@@ -414,9 +414,8 @@ int re_cmd_disasm(re_ctx_t *ctx, const char *path, int argc, char **argv) {
     size_t shown = 0;
     long fi = -1;
     re_jw_t w;
-    if (!re_prepare(ctx, path, &f, &pe, &code))
+    if (!re_prep_scan(ctx, path, &f, &pe, &code, &scan, NULL))
         return re_err_exit_code(ctx->err->code);
-    re_func_scan(&code, ctx->arena, &scan);
     if (!disasm_span(ctx, &pe, re_cmd_positional(argc, argv, 1), &asked, &span)) {
         re_file_close(&f);
         return re_err_exit_code(ctx->err->code);

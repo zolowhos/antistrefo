@@ -1,6 +1,6 @@
-// test_flirtcrt.c - one MinGW pattern hashed out of libgcc, and a miss.
+// test_flirtcrt.c - signatures planted in an image, and the names that come back.
 // Module: test (C11).
-// Owns: the ___chkstk_ms bytes and the glibc skip line.
+// Owns: the ___chkstk_ms bytes, the glibc skip line, and the libraries that ship.
 // Depends: scripts/flirt/crt.sig. A prologue that is not those bytes stays unnamed.
 #include "re_test.h"
 
@@ -20,7 +20,7 @@ int re_test_fail = 0;
 #define FC_BASE 0x180000000ull
 #define FC_RVA 0x1000u
 #define FC_HDR 0x200u
-#define FC_CODE 0x40u
+#define FC_CODE 0x140u
 #define FC_BYTES (FC_HDR + FC_CODE)
 
 /* First 24 bytes of ___chkstk_ms in the installed MinGW libgcc.a. */
@@ -51,10 +51,23 @@ static int hex_byte(char c) {
     return -1;
 }
 
+// Pattern text as bytes. What a pattern leaves open is planted as 0x11, so a match can
+// only come from the bytes it does claim.
 static size_t plant(uint8_t *dst, size_t cap, const char *hex) {
     size_t n = 0;
     size_t i = 0;
-    while (hex[i] && hex[i + 1] && n < cap) {
+    while (hex[i] && (hex[i] == '@' || hex[i + 1]) && n < cap) {
+        if (hex[i] == '@') {
+            for (size_t k = 0; k < 4u && n < cap; k++)
+                dst[n++] = 0x11;
+            i++;
+            continue;
+        }
+        if (hex[i] == '?' && hex[i + 1] == '?') {
+            dst[n++] = 0x11;
+            i += 2;
+            continue;
+        }
         int hi = hex_byte(hex[i]);
         int lo = hex_byte(hex[i + 1]);
         if (hi < 0 || lo < 0)
@@ -148,6 +161,44 @@ static void check_match(re_arena_t *a, const re_vec_t *sigs) {
     RE_CHECK(!named(a, sigs, "4883f801", &name, &module));
 }
 
+// One well known function of each library that ships, planted as code. The name has to
+// come back with the library beside it, through the same calls the program makes.
+static void check_libraries(re_arena_t *a) {
+    static const char *const kWant[][2] = {
+        {"MH_CreateHook", "minhook"},
+        {"DetourAttachEx", "detours"},
+        {"DetourTransactionCommitEx", "detours"},
+        {"PLH::x64Detour::hook", "polyhook2"},
+        {"safetyhook::InlineHook::setup", "safetyhook"},
+        {"LhInstallHook", "easyhook"},
+        {"funchook_prepare", "funchook"},
+        {"subhook_install", "subhook"},
+        {"kiero::init", "kiero"},
+        {"ZydisDecoderDecodeFull", "zydis"},
+        {"ImGui::Begin", "imgui"},
+        {"inflate", "zlib"},
+        {"luaV_execute", "lua"},
+    };
+    re_vec_t sigs;
+    re_vec_init(&sigs, sizeof(re_sig_t));
+    re_flirt_builtin(a, 0x8664u, &sigs);
+    for (size_t k = 0; k < sizeof(kWant) / sizeof(kWant[0]); k++) {
+        re_str_t name = re_str("");
+        re_str_t module = re_str("");
+        const re_sig_t *s = NULL;
+        for (size_t i = 0; i < RE_VEC_LEN(&sigs) && !s; i++) {
+            const re_sig_t *t = RE_VEC_PTR(&sigs, re_sig_t, i);
+            s = re_str_eq_cstr(t->name, kWant[k][0]) ? t : NULL;
+        }
+        RE_CHECK(s != NULL);
+        if (!s)
+            continue;
+        RE_CHECK(named(a, &sigs, re_arena_strndup(a, s->pattern.p, s->pattern.n), &name, &module));
+        RE_CHECK(re_str_eq_cstr(name, kWant[k][0]));
+        RE_CHECK(re_str_eq_cstr(module, kWant[k][1]));
+    }
+}
+
 int main(void) {
     re_arena_t a;
     re_vec_t sigs;
@@ -155,6 +206,7 @@ int main(void) {
     re_vec_init(&sigs, sizeof(re_sig_t));
     check_file(&a, &sigs);
     check_match(&a, &sigs);
+    check_libraries(&a);
     re_arena_free(&a);
     return re_test_report("flirtcrt");
 }

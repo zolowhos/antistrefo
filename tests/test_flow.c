@@ -152,6 +152,34 @@ static void check_dominators(void) {
     re_arena_free(&a);
 }
 
+// One block that reaches a thousand others at once, which is what a large switch is. All
+// of them wait to be visited at the same time, so nothing here may have a fixed size.
+static void check_dominators_wide(void) {
+    enum { N = 1001 };
+    static uint32_t idom[N];
+    re_arena_t a;
+    re_cfg_t g;
+    size_t wrong = 0;
+    re_arena_init(&a, 65536);
+    memset(&g, 0, sizeof(g));
+    re_vec_init(&g.blocks, sizeof(re_cfg_block_t));
+    re_vec_init(&g.edges, sizeof(re_cfg_edge_t));
+    for (uint32_t i = 0; i < N; i++) {
+        re_cfg_block_t blk;
+        re_cfg_edge_t e = {0, (int32_t)i, RE_CFG_EDGE_CASE};
+        memset(&blk, 0, sizeof(blk));
+        blk.va = 0x1000 + i;
+        RE_VEC_PUSH(&g.blocks, &a, blk);
+        if (i)
+            RE_VEC_PUSH(&g.edges, &a, e);
+    }
+    re_flow_dominators(&g, &a, idom);
+    for (uint32_t i = 0; i < N; i++)
+        wrong += idom[i] != 0;
+    RE_CHECK_EQ_U(wrong, 0);
+    re_arena_free(&a);
+}
+
 // ---- constprop ----
 
 // cmp eax,0 / je : both operands constant, so the branch is decidable. The
@@ -370,6 +398,7 @@ static void check_pred_lowered(void) {
 int main(void) {
     check_ssa();
     check_dominators();
+    check_dominators_wide();
     check_pred_true();
     check_pred_false();
     check_reg_fold();

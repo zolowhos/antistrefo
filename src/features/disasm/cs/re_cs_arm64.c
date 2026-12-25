@@ -122,7 +122,9 @@ static bool fill_from_cs(const cs_insn *in, re_insn_t *out) {
         return false;
     clear_insn(out, in->address);
     out->size = (uint8_t)in->size;
-    out->insn_id = (uint16_t)in->id;
+    out->insn_id = (uint16_t)(in->id | RE_INSN_ID_NATIVE);
+    // brk is __debugbreak, __fastfail and the mark after a call that never returns.
+    out->halt = in->id == ARM64_INS_BRK ? RE_HALT_TRAP : RE_HALT_NONE;
     out->opsize = 8;
     out->addrsize = 8;
     take_regs(in, out);
@@ -252,7 +254,7 @@ static void arm64_render(void *ctx, const re_insn_t *insn, re_arena_t *a, re_str
     (void)a;
     if (!c || !insn || !out || !cs_ready(c))
         return;
-    mnem = cs_insn_name(c->handle, insn->insn_id);
+    mnem = cs_insn_name(c->handle, insn->insn_id & ~RE_INSN_ID_NATIVE);
     if (!mnem)
         mnem = "unk";
     re_strbuf_puts(out, mnem);

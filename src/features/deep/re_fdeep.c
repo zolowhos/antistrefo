@@ -24,7 +24,7 @@ static bool unwind_info_ok(const re_pe_t *pe, uint32_t rva) {
 
 // Trust for one entry, given the previous one. The format requires the table sorted
 // and non overlapping, so an entry out of order or inside its predecessor is forged.
-static bool pdata_trusted(walk_t *w, const re_pe_unwind_t *u, const re_pe_unwind_t *prev) {
+bool re_fdeep_trusted(walk_t *w, const re_pe_unwind_t *u, const re_pe_unwind_t *prev) {
     const re_pe_t *pe = re_code_pe(w->code);
     uint64_t start = w->code->base + u->begin;
     re_insn_t in;
@@ -53,7 +53,7 @@ size_t re_fdeep_pdata(walk_t *w) {
         re_func_t f;
         if (re_walk_over_budget(w))
             break;
-        if (!pdata_trusted(w, u, prev)) {
+        if (!re_fdeep_trusted(w, u, prev)) {
             w->rejected++;
             continue; // a refused entry does not become the order reference either
         }

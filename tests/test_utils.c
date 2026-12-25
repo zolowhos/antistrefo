@@ -85,6 +85,13 @@ static void test_str(void) {
     RE_CHECK(re_str_istarts_cstr(a, "hello"));
     RE_CHECK(re_str_icmp(a, re_str("HELLO, WORLD")) == 0);
     RE_CHECK(re_str_ieq_cstr(a, "hello, world"));
+    // Below, above and shorter are all "not equal", which a yes or no cannot say.
+    RE_CHECK(re_str_icmp(re_str("abc"), re_str("ABD")) < 0);
+    RE_CHECK(re_str_icmp(re_str("ABD"), re_str("abc")) > 0);
+    RE_CHECK(re_str_icmp(re_str("abc"), re_str("ab")) > 0);
+    RE_CHECK(re_str_icmp(re_str("ab"), re_str("abc")) < 0);
+    RE_CHECK(!re_str_ieq_cstr(re_str("zebra"), "apple"));
+    RE_CHECK(!re_str_ieq_cstr(re_str("apple pie"), "apple"));
     long at = re_str_find_cstr(a, "World", 0);
     RE_CHECK_EQ_U((size_t)at, 7);
     RE_CHECK(re_str_find_cstr(a, "Nope", 0) == -1);

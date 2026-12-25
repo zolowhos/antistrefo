@@ -118,7 +118,39 @@ endif()
 file(GLOB_RECURSE RE_FEATURE_SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/features/*.c)
 file(GLOB_RECURSE RE_FEATURE_HEADERS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/features/*.h)
 
-add_library(re_core STATIC ${RE_FEATURE_SOURCES} ${RE_FEATURE_HEADERS})
+# The signature files become part of the program, so naming a library needs no file
+# beside it. One set per architecture, because code of one can never match code of the
+# other. One string per line, comments left out; re_flirt_data.h declares the result.
+file(GLOB RE_SIG_FILES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/scripts/flirt/*-x64.sig
+     ${CMAKE_SOURCE_DIR}/scripts/flirt/*-x86.sig)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${RE_SIG_FILES})
+set(RE_SIG_TEXT "")
+foreach(RE_SIG_ARCH x64 x86)
+    set(RE_SIG_SET "")
+    foreach(RE_SIG_FILE IN LISTS RE_SIG_FILES)
+        if(RE_SIG_FILE MATCHES "-${RE_SIG_ARCH}[.]sig$")
+            file(READ "${RE_SIG_FILE}" RE_SIG_ONE)
+            string(APPEND RE_SIG_SET "${RE_SIG_ONE}")
+        endif()
+    endforeach()
+    string(REGEX REPLACE "#[^\n]*\n" "" RE_SIG_SET "${RE_SIG_SET}")
+    string(REPLACE "\"" "\\\"" RE_SIG_SET "${RE_SIG_SET}") # operator "" _l
+    string(REGEX REPLACE "([^\n]+)\n" "    \"\\1\",\n" RE_SIG_SET "${RE_SIG_SET}")
+    string(APPEND RE_SIG_TEXT "\nstatic const char *const k_${RE_SIG_ARCH}[] = {\n${RE_SIG_SET}};\n")
+endforeach()
+string(SHA256 RE_SIG_HASH "${RE_SIG_TEXT}")
+string(SUBSTRING "${RE_SIG_HASH}" 0 8 RE_SIG_HASH)
+set(RE_SIG_C ${CMAKE_BINARY_DIR}/generated/re_flirt_data.c)
+string(CONCAT RE_SIG_TEXT "// Written by CMakeLists.txt from scripts/flirt. Do not edit.\n"
+    "#include \"features/lib/re_flirt_data.h\"\n${RE_SIG_TEXT}\n"
+    "const re_flirt_set_t re_flirt_shipped[RE_FLIRT_SETS] = {\n"
+    "    {RE_FLIRT_X64, k_x64, sizeof(k_x64) / sizeof(k_x64[0])},\n"
+    "    {RE_FLIRT_X86, k_x86, sizeof(k_x86) / sizeof(k_x86[0])},\n};\n"
+    "const uint32_t re_flirt_shipped_id = 0x${RE_SIG_HASH}u;\n")
+file(WRITE ${RE_SIG_C}.new "${RE_SIG_TEXT}")
+configure_file(${RE_SIG_C}.new ${RE_SIG_C} COPYONLY) # leaves an unchanged file's time alone
+
+add_library(re_core STATIC ${RE_FEATURE_SOURCES} ${RE_FEATURE_HEADERS} ${RE_SIG_C})
 target_include_directories(re_core PUBLIC ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(re_core PUBLIC re_utils PRIVATE re_flags)
 if(MSVC)
@@ -184,6 +216,29 @@ src/cli/app/main.cpp
     src/cli/screen/bg/re_gui_deep.c
     src/cli/screen/bg/re_gui_load.c
     src/cli/screen/re_gui_menu.c
+    src/cli/screen/graph/re_gbox.c
+    src/cli/screen/graph/re_gchan.c
+    src/cli/screen/graph/re_glayer.c
+    src/cli/screen/graph/re_glayout.c
+    src/cli/screen/graph/re_gpaint.c
+    src/cli/screen/graph/re_gplace.c
+    src/cli/screen/graph/re_groute.c
+    src/cli/screen/graph/re_gview.c
+    src/cli/screen/nav/re_hist.c
+    src/cli/screen/nav/re_itext.c
+    src/cli/screen/nav/re_links.c
+    src/cli/screen/nav/re_ptext.c
+    src/cli/screen/nav/re_rline.c
+    src/cli/screen/nav/re_rpaint.c
+    src/cli/screen/nav/re_target.c
+    src/cli/screen/view/re_foot.c
+    src/cli/screen/view/re_frame.c
+    src/cli/screen/view/re_nav.c
+    src/cli/screen/view/re_keys.c
+    src/cli/screen/view/re_page_draw.c
+    src/cli/screen/view/re_pages.c
+    src/cli/screen/view/re_pointer.c
+    src/cli/screen/view/re_rows.c
     src/cli/cmds/re_context_cmd.c
     src/cli/cmds/re_ida_cmds.c
     src/cli/cmds/re_alt_cmd.c
@@ -191,6 +246,7 @@ src/cli/app/main.cpp
     src/cli/cmds/edit/re_config_cmd.c
     src/cli/cmds/edit/re_tc_cmd.c
     src/cli/cmds/edit/re_engine_cmd.c
+    src/cli/cmds/find/re_algo_cmd.c
     src/mcp/re_mcp.cpp
     src/mcp/re_mcp_tools.cpp
     src/mcp/re_mcp_live.c
@@ -198,7 +254,8 @@ src/cli/app/main.cpp
     src/mcp/re_mcp_db.c
     src/mcp/re_mcp_query.c
     src/mcp/re_mcp_ida_read.cpp
-    src/mcp/re_mcp_ida_write.cpp)
+    src/mcp/re_mcp_ida_write.cpp
+    src/mcp/session/re_mcp_session.cpp)
 target_link_libraries(antistrefo PRIVATE re_core re_flags)
 find_package(Threads REQUIRED)
 target_link_libraries(antistrefo PRIVATE Threads::Threads)

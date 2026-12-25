@@ -40,4 +40,8 @@ re_eh_st_t re_eh_fh4(const re_image_t *im, uint64_t func_va, uint64_t func_end, 
 re_eh_st_t re_eh_lsda(const re_image_t *im, uint64_t func_va, uint64_t func_end, uint64_t off,
                       re_arena_t *a, re_vec_t *out);
 re_eh_st_t re_eh_pe(const re_image_t *im, re_arena_t *a, re_vec_t *out);
+
+// The file offset of the data an unwind record leaves for its language handler. False
+// for a record without a handler and for one chained to another.
+bool re_eh_pe_data(const re_image_t *im, uint32_t unwind, uint64_t *out);
 re_eh_st_t re_eh_elf(const re_image_t *im, re_arena_t *a, re_vec_t *out);

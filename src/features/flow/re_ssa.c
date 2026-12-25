@@ -131,9 +131,10 @@ static uint32_t idom_intersect(const uint32_t *idom, const uint32_t *rpo, uint32
 
 // A depth first pass over the edges, recording the order blocks are first
 // reached. The entry is block zero by construction, and a block no edge
-// reaches is left out, which is how unreachable code stays out of the tree.
-static uint32_t rpo_order(const re_cfg_t *g, uint32_t n, uint8_t *seen, uint32_t *order) {
-    uint32_t stack[RE_CFG_MAX_BLOCKS];
+// reaches is left out, which is how unreachable code stays out of the tree. stack has
+// room for n, which is enough because a block is pushed once.
+static uint32_t rpo_order(const re_cfg_t *g, uint32_t n, uint8_t *seen, uint32_t *order,
+                          uint32_t *stack) {
     uint32_t sp = 0;
     uint32_t count = 0;
     stack[sp++] = 0;
@@ -182,6 +183,7 @@ void re_flow_dominators(const re_cfg_t *g, re_arena_t *a, uint32_t *idom) {
     uint32_t *rpo;
     uint8_t *seen;
     uint32_t *order;
+    uint32_t *stack;
     uint32_t count;
     if (!g || !idom || n == 0 || !a)
         return;
@@ -190,9 +192,10 @@ void re_flow_dominators(const re_cfg_t *g, re_arena_t *a, uint32_t *idom) {
     rpo = (uint32_t *)re_arena_calloc(a, n, sizeof(uint32_t));
     seen = (uint8_t *)re_arena_calloc(a, n, 1);
     order = (uint32_t *)re_arena_calloc(a, n, sizeof(uint32_t));
-    if (!rpo || !seen || !order)
+    stack = (uint32_t *)re_arena_calloc(a, n, sizeof(uint32_t));
+    if (!rpo || !seen || !order || !stack)
         return;
-    count = rpo_order(g, n, seen, order);
+    count = rpo_order(g, n, seen, order, stack);
     // The root dominates itself, and the number the walk assigned it is the
     // highest, so every walk up the tree terminates at the entry.
     if (!count)

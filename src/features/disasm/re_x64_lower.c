@@ -10,19 +10,14 @@
 #include "features/disasm/re_x64_priv.h"
 
 #include "features/dec/re_ir.h"
+#include "features/disasm/lower/re_x64_byte.h"
 
-// The operation size in bytes, shared with the other lowering files. Most forms
-// follow the operand size prefix, but a few
-// have their own width and get it wrong if the prefix is consulted instead. Only 0x82
-// is byte sized among the immediate group: 0x80, 0x81 and 0x83 all honour the prefix,
-// and treating them as byte operations would misread every stack adjustment.
+// The operation size in bytes, shared with the other lowering files. Most forms follow
+// the operand size prefix; the byte forms do not, and re_x64_byte.c knows which those are.
 uint16_t x64_lower_osize(const re_insn_t *in) {
     unsigned op = RE_INSN_OPCODE(in);
     unsigned map = RE_INSN_MAP(in);
-    if (map == 1 && (op == 0xB6 || op == 0xB7 || op == 0xBE || op == 0xBF))
-        return 1;
-    if (map == 0 && (op == 0x88 || op == 0x8A || op == 0xC6 || (op >= 0xB0 && op <= 0xB7) ||
-                     (op >= 0x70 && op <= 0x7F) || op == 0x82))
+    if (re_x64_byte_op(in) || (map == 1 && (op == 0xB7 || op == 0xBF)))
         return 1;
     return (uint16_t)in->opsize;
 }
@@ -361,6 +356,7 @@ static bool lower_alu(re_ir_func_t *f, re_arena_t *a, const re_insn_t *in) {
     bool imm_form = alu_has_imm(op);
     bool acc = alu_is_acc(op);
     bool to_reg = alu_to_reg(op);
+    bool done = false;
     unsigned wr;
     if (op >= 0x80 && op <= 0x83)
         kind = group_kind(in->reg);
@@ -375,6 +371,10 @@ static bool lower_alu(re_ir_func_t *f, re_arena_t *a, const re_insn_t *in) {
     if ((kind == RE_OP_INTXOR || kind == RE_OP_INTSUB) && !imm_form && !acc && !in->is_mem &&
         in->reg == in->rm)
         return lower_zero_idiom(f, a, in, arith_writer(kind));
+    if (x64_lower_osize(in) == 1u && !x64_byte_logic(f, a, in, kind, &done))
+        return false;
+    if (done)
+        return true;
     if (acc) {
         if (!lower_alu_reg(f, a, kind, second, x64_lower_reg(in, 0), &result))
             return false;
@@ -481,6 +481,8 @@ size_t x64_lower(const re_insn_t *in, re_ir_func_t *f, re_arena_t *a) {
     size_t before = ops_in(f);
     size_t after;
     if (!lower_one(in, f, a) && !x64_lower_gap(in, f, a) && !x64_lower_sys(in, f, a))
+        return 0;
+    if (!x64_byte_high(f, a, in, before))
         return 0;
     after = ops_in(f);
     // Stamp every op with the instruction it came from, so an annotation, a

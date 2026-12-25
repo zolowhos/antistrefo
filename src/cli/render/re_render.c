@@ -177,10 +177,12 @@ int re_render_imports(re_ctx_t *ctx, const char *path) {
     re_table_head(&tt, cols);
     for (size_t m = 0; m < RE_VEC_LEN(&pe.imports) && shown < ctx->limit; m++) {
         const re_pe_imp_t *im = RE_VEC_PTR(&pe.imports, re_pe_imp_t, m);
-        re_panel_head(&r.tui, &tt.p, re_report_tmp(&r, "%s", im->dll.p ? im->dll.p : "?"));
+        re_panel_head(&r.tui, &tt.p,
+                      re_report_tmp(&r, "%s%s", im->dll.p ? im->dll.p : "?",
+                                    im->delay ? "  (loaded on first call)" : ""));
         for (uint32_t k = 0; k < im->n_syms && shown < ctx->limit; k++, shown++) {
             re_str_t sym = RE_VEC_AT(&pe.syms, re_str_t, im->first_sym + k);
-            cells[0] = re_report_tmp(&r, "0x%08x", im->first_thunk + k * 8u);
+            cells[0] = re_report_tmp(&r, "0x%08x", im->first_thunk + k * (pe.pe32plus ? 8u : 4u));
             cells[1] = "";
             cells[2] = "";
             cells[3] = sym.p ? sym.p : "";

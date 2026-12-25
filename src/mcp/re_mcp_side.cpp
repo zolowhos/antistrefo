@@ -6,6 +6,7 @@
 
 #include "utils/text/re_str.h"
 #include "mcp/re_mcp.h"
+#include "mcp/session/re_mcp_session.h"
 
 #include <atomic>
 #include <cstdint>
@@ -396,6 +397,7 @@ void re_mcp_side_stop(void) {
 #endif
     g_endpoint[0] = '\0';
     sock_fini();
+    re_mcp_session_stop();
 }
 
 int re_mcp_attach_main(const char *endpoint) {

@@ -65,6 +65,7 @@ typedef struct {
     uint64_t to;
     uint8_t kind; // re_edge_kind_t
     bool has_to;
+    uint32_t func; // rva of the function whose walk met it
 } re_edge_t;
 
 typedef struct {
@@ -80,6 +81,8 @@ typedef struct {
     uint32_t open_edges; // transfers whose destination could not be resolved
     uint32_t flags;
     uint32_t out_edges; // transfers leaving this function, counted once after the scan
+    uint32_t outer;     // see re_func_link
+    uint32_t stated;    // the same
     re_str_t name;      // from exports or FLIRT, empty otherwise
     re_str_t module;    // the library a signature named, empty when unknown
 } re_func_t;
@@ -96,6 +99,7 @@ typedef struct {
 typedef struct {
     re_vec_t funcs; // re_func_t
     re_vec_t edges; // re_edge_t, the raw control flow the walk saw
+    size_t linked;  // how many of funcs re_func_link has seen
     bool truncated; // stopped early when an arena push failed (OOM)
     bool partial;   // a cap, a work budget or the memory ceiling stopped part of the walk
     re_fscan_stat_t stat;
@@ -112,9 +116,22 @@ const re_func_t *re_func_ensure(re_code_t *c, re_fscan_t *scan, re_arena_t *a, u
 
 void re_fscan_init(re_fscan_t *s);
 
-// Index of the function containing va, or -1. Functions do not overlap in a
-// well formed image, so a binary search over the sorted table is exact.
+// Index of the function that starts at va, or else of the one around it, or -1. In a
+// protected image several can be: junk decoded there spans megabytes and lies around and
+// inside hundreds of real functions. The one whose extent the image's own unwind table
+// states comes first, then the one that starts closest in front.
 long re_func_index_of(const re_fscan_t *s, uint64_t va);
+
+// Record for each function, as an index plus one, the nearest in front of it that ends later,
+// and the nearest up to itself that has an unwind entry. A lookup that finds va behind the end
+// of a function goes straight on to the first of those, since all between end earlier still.
+// Call it whenever funcs was filled or sorted: without it the lookup gives the same answer,
+// but looks at every function in between.
+void re_func_link(re_fscan_t *s);
+
+// Index of the function an edge belongs to, or -1. Exact also where functions overlap, as
+// they do in protected images, because the walk that met the edge says so.
+long re_func_owner_of(const re_fscan_t *s, const re_edge_t *e);
 
 // The function at index, or NULL past the end.
 const re_func_t *re_func_at(const re_fscan_t *s, size_t index);

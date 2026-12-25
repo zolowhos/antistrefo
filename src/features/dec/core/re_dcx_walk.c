@@ -52,15 +52,14 @@ static bool name_noreturn(re_str_t n) {
 }
 
 // True when the call at in never returns: a known import, a function the scanner
-// proved has no return path, or a call the compiler followed with an int3, which is
+// proved has no return path, or a call the compiler followed with a trap, which is
 // how MSVC marks the end of a path that a noreturn call has ended.
 bool dx_call_noreturn(const dx_fn_t *x, const re_insn_t *in) {
     const re_xref_t *xr;
     re_insn_t nx;
     if (!in->is_call)
         return false;
-    if (re_code_insn(x->code, in->addr + in->size, &nx) && RE_INSN_MAP(&nx) == 0 &&
-        RE_INSN_OPCODE(&nx) == 0xCC)
+    if (re_code_insn(x->code, in->addr + in->size, &nx) && nx.halt == RE_HALT_TRAP)
         return true;
     xr = x->d->xrefs ? re_xref_from_at(x->d->xrefs, in->addr, 0) : NULL;
     if (xr && xr->name.n && name_noreturn(xr->name))
@@ -81,14 +80,10 @@ bool dx_call_noreturn(const dx_fn_t *x, const re_insn_t *in) {
     return false;
 }
 
-// int3, ud2, hlt and int 0x29 (__fastfail) stop the processor's flow outright.
+// A halt stops the processor's flow outright, and so does int 0x29 (__fastfail).
 static bool halts(const re_insn_t *in) {
-    unsigned map = RE_INSN_MAP(in), op = RE_INSN_OPCODE(in);
-    if (map == 0 && (op == 0xCC || op == 0xF4))
-        return true;
-    if (map == 0 && op == 0xCD && in->imm == 0x29)
-        return true;
-    return map == 1 && (op == 0x0B || op == 0xFF || op == 0xB9);
+    return in->halt != RE_HALT_NONE ||
+           (RE_INSN_MAP(in) == 0 && RE_INSN_OPCODE(in) == 0xCD && in->imm == 0x29);
 }
 
 bool dx_ends_block(const dx_fn_t *x, const re_insn_t *in) {

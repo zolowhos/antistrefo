@@ -36,6 +36,10 @@ CMakeSettings.json
 .cache/
 compile_commands.json
 
+# analysis databases written beside a binary, and their temp files
+*.asdb
+*.asdb.tmp
+
 # python
 __pycache__/
 *.pyc

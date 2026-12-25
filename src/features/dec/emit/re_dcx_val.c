@@ -4,6 +4,8 @@
 // Depends: re_dcx.h, re_pe. Text lives in the caller's arena and is never freed alone.
 #include "features/dec/core/re_dcx.h"
 
+#include "features/algo/re_algo.h"
+
 #include "features/pe/re_pe.h"
 #include "utils/text/re_str.h"
 
@@ -189,19 +191,38 @@ int64_t dx_sext(int64_t c, uint8_t w) {
     return at_width(c, w ? w : 8, true);
 }
 
-static bool in_image(const dx_fn_t *x, uint64_t va) {
+// A Linux file is usually linked at zero, where any small number is a mapped address too.
+// There a number is one only when an instruction of this function refers to it.
+static bool refers(const dx_fn_t *x, uint64_t va) {
+    const re_xrefset_t *xs = x->d->xrefs;
+    size_t n = xs ? re_xref_to_count(xs, va) : 0;
+    for (size_t i = 0; i < n; i++) {
+        const re_xref_t *r = re_xref_to_at(xs, va, i);
+        if (r && r->from >= x->f->va && r->from - x->f->va < x->f->size)
+            return true;
+    }
+    return false;
+}
+
+bool dx_in_image(const dx_fn_t *x, uint64_t va) {
     const re_pe_t *pe = re_code_pe(x->code);
-    return pe && va >= pe->image_base && va < pe->image_base + pe->size_of_image &&
-           va - pe->image_base >= 0x1000u;
+    const re_image_t *im = x->code->image;
+    if (pe)
+        return va >= pe->image_base && va < pe->image_base + pe->size_of_image &&
+               va - pe->image_base >= 0x1000u;
+    for (uint16_t i = 0; i < re_image_n_sec(im); i++) {
+        const re_image_sec_t *s = re_image_sec(im, i);
+        if (s && s->va && va >= s->va && va - s->va < s->virt_n)
+            return im->base || refers(x, va);
+    }
+    return false;
 }
 
 // Bytes of the mapped image at va, or false when the address has no file backing.
 static bool img_read(const dx_fn_t *x, uint64_t va, uint8_t *buf, size_t n) {
     uint64_t off;
-    const re_pe_t *pe = re_code_pe(x->code);
-    if (!pe || !in_image(x, va))
-        return false;
-    if (!re_pe_rva2off(pe, (uint32_t)(va - pe->image_base), &off) || off + n > x->code->img.n)
+    if (!dx_in_image(x, va) || !re_image_va2off(x->code->image, va, &off) || off > x->code->img.n ||
+        n > x->code->img.n - off)
         return false;
     memcpy(buf, (const uint8_t *)x->code->img.p + off, n);
     return true;
@@ -260,13 +281,17 @@ static const char *func_name(dx_fn_t *x, uint64_t va) {
     return dx_text(x->a, DX_P_PRIMARY, 8, "sub_%llX", (unsigned long long)va).s;
 }
 
-static const char *import_at(dx_fn_t *x, uint64_t va) {
+// The name this file imports or exports at va. own is set when it is the file's own thing
+// and not a slot the loader fills.
+static const char *named_at(dx_fn_t *x, uint64_t va, bool *own) {
     const re_xrefset_t *xs = x->d->xrefs;
     size_t n = xs ? re_xref_to_count(xs, va) : 0;
     for (size_t i = 0; i < n; i++) {
         const re_xref_t *r = re_xref_to_at(xs, va, i);
-        if (r && (r->flags & (RE_XRF_IMPORT | RE_XRF_EXPORT)) && r->name.n)
-            return dx_text(x->a, DX_P_PRIMARY, 8, "%.*s", (int)r->name.n, r->name.p).s;
+        if (!r || !(r->flags & (RE_XRF_IMPORT | RE_XRF_EXPORT)) || !r->name.n)
+            continue;
+        *own = !(r->flags & RE_XRF_IMPORT);
+        return dx_text(x->a, DX_P_PRIMARY, 8, "%.*s", (int)r->name.n, r->name.p).s;
     }
     return NULL;
 }
@@ -275,13 +300,21 @@ static const char *import_at(dx_fn_t *x, uint64_t va) {
 // address: an import slot's value is the imported function, a data word's is a dword_.
 const char *dx_global_name(dx_fn_t *x, uint64_t va, uint8_t w, bool deref) {
     static const char *const kPre[] = {"byte", "word", "dword", "qword", "xmmword"};
-    const char *imp = import_at(x, va);
+    bool own = false;
+    const char *imp = named_at(x, va, &own);
     const char *fn = deref ? NULL : func_name(x, va);
     unsigned k = w <= 1 ? 0 : w == 2 ? 1 : w == 4 ? 2 : w == 8 ? 3 : 4;
+    char label[RE_ALGO_LABEL];
+    if (imp && (deref || (own && fn)))
+        return imp;
     if (imp)
-        return deref ? imp : dx_text(x->a, DX_P_UNARY, 8, "&__imp_%s", imp).s;
+        return dx_text(x->a, DX_P_UNARY, 8, own ? "&%s" : "&__imp_%s", imp).s;
     if (fn)
         return fn;
+    if (re_algo_label(x->d->tables, va, label, sizeof(label)))
+        return dx_text(x->a, deref ? DX_P_PRIMARY : DX_P_UNARY, deref ? w : 8,
+                       deref ? "%s[0]" : "&%s", label)
+            .s;
     if (!deref) {
         const char *s = string_at(x, va);
         if (s)
@@ -293,12 +326,20 @@ const char *dx_global_name(dx_fn_t *x, uint64_t va, uint8_t w, bool deref) {
     return dx_text(x->a, DX_P_PRIMARY, w, "%s_%llX", kPre[k], (unsigned long long)va).s;
 }
 
+const char *dx_array_name(dx_fn_t *x, uint64_t va, uint8_t w) {
+    char label[RE_ALGO_LABEL];
+    bool own = false;
+    if (!named_at(x, va, &own) && re_algo_label(x->d->tables, va, label, sizeof(label)))
+        return dx_text(x->a, DX_P_PRIMARY, w, "%s", label).s;
+    return dx_global_name(x, va, w, true);
+}
+
 // A literal. Addresses inside the image are named; small numbers print in decimal,
 // the rest in hex, and a value whose signed reading is a small negative prints as one.
 const char *dx_const_text(dx_fn_t *x, int64_t c, uint8_t w) {
     int64_t u = at_width(c, w ? w : 8, false);
     int64_t s = at_width(c, w ? w : 8, true);
-    if (w >= 8 && in_image(x, (uint64_t)c))
+    if (w >= 8 && dx_in_image(x, (uint64_t)c))
         return dx_global_name(x, (uint64_t)c, 8, false);
     if (s < 0 && s > -0x10000)
         return s > -10 ? dx_text(x->a, DX_P_UNARY, w, "%lld", (long long)s).s
@@ -366,7 +407,7 @@ dx_val_t dx_width(dx_fn_t *x, dx_val_t v, uint8_t w, bool sgn) {
     uint8_t cw = v.nw ? v.nw : 8;
     if (v.stk && w == 8 && !sgn)
         return v;
-    if (!sgn && cw <= w)
+    if (!sgn && cw <= w && !(v.sg && w < 4)) // a small signed value promotes to a signed int
         return v;
     if (sgn && v.sg && cw == w)
         return v; // already a signed value of this width
@@ -383,7 +424,7 @@ uint8_t dx_c_width(dx_fn_t *x, const dx_val_t *v) {
         return v->nw && !v->stk ? v->nw : 8;
     uint8_t w = v->w ? v->w : 8;
     int64_t u = at_width(v->c, w, false), s = at_width(v->c, w, true);
-    if (w >= 8 && in_image(x, (uint64_t)v->c))
+    if (w >= 8 && dx_in_image(x, (uint64_t)v->c))
         return 8; // a global's address
     if (s < 0 && s > -0x10000)
         return 4; // printed as a negative int
@@ -430,8 +471,15 @@ const char *dx_mint(dx_fn_t *x, uint8_t w, int reg) {
     return v.name;
 }
 
+// Longer than any idiom or symbol the rules below want repeated.
+#define DX_REPEAT_MAX 512u
+
 bool dx_simple(const dx_val_t *v) {
     if (v->fx)
+        return false;
+    // Repeating is only free while the text is short. Each round of a hash reads the last
+    // one twice, _rotl(..., 5) and again plain, so unchecked its text doubles every round.
+    if (v->s && re_str(v->s).n > DX_REPEAT_MAX)
         return false;
     // a step of a division still being recognised: pure, so repeating its text is safe,
     // and a variable would hide the steps that follow from the rest of the idiom

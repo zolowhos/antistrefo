@@ -245,10 +245,18 @@ static void emit_hits(re_ctx_t *ctx, re_span_t img, re_format_t fmt, const re_pe
     re_jw_flush(&w, re_ctx_out(ctx));
 }
 
-static bool bind_search_code(re_span_t img, re_arena_t *a, re_pe_t *pe, re_code_t *code,
-                             re_fscan_t *scan) {
+static bool bind_search_code(re_ctx_t *ctx, const char *path, re_span_t img, re_pe_t *pe,
+                             re_code_t *code, re_fscan_t *scan) {
     const char *want;
     const re_disasm_t *d;
+    re_arena_t *a = ctx->arena;
+    const re_analysis_t *an = ctx->lend ? re_prep_session(ctx, path) : NULL;
+    if (an && an->has_pe && an->has_code) {
+        *pe = an->pe;
+        *code = an->code;
+        *scan = an->scan;
+        return true;
+    }
     memset(pe, 0, sizeof(*pe));
     memset(code, 0, sizeof(*code));
     if (re_pe_parse(img, a, pe) != RE_OK || !pe->valid)
@@ -306,7 +314,7 @@ int re_cmd_search(re_ctx_t *ctx, const char *path, int argc, char **argv) {
         RE_ERR_SETF(ctx->err, e, "cannot open %s", path);
         return re_err_exit_code(e);
     }
-    have_code = bind_search_code(f.whole, ctx->arena, &pe, &code, &scan);
+    have_code = bind_search_code(ctx, path, f.whole, &pe, &code, &scan);
     kind = search_kind(re_str(pat_arg), &pat);
     re_search_init(&s);
     if (!run_search(ctx, f.whole, &kind, pat, &s, &imm_v)) {
@@ -339,6 +347,7 @@ int re_cmd_rules(re_ctx_t *ctx, const char *path, int argc, char **argv) {
     re_strings_init(&st);
     e = re_pe_parse(img, ctx->arena, &pe);
     if (e != RE_OK) {
+        RE_ERR_SETF(ctx->err, e, "cannot parse %s", path);
         re_file_close(&f);
         return re_err_exit_code(e);
     }

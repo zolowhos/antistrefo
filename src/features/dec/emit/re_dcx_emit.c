@@ -26,7 +26,28 @@ static bool self_sbb(const re_ir_op_t *op) {
            op->in[0].space == op->in[1].space && op->in[0].offset == op->in[1].offset;
 }
 
-static void count_reads(dx_fn_t *x, const re_ir_op_t *op, uint32_t gi, uint32_t *last,
+// Within one instruction, a value loaded before the store it makes and read after it: the
+// old value of an xchg, or the operand whose carry a later branch asks for. Printed where
+// it is read it would name the new value, so it counts as read twice and gets a variable.
+static void count_stale(dx_fn_t *x, uint32_t b, uint32_t def, uint32_t store) {
+    if (store != DX_NONE && store > def && x->b[b].ir->ops[def - x->opbase[b]].op == RE_OP_LOAD)
+        x->uses[def]++;
+}
+
+// The same for the left operand of an add or sub whose flags are compared as a carry or
+// an ordering: that comparison is about the operands, not the result it is recorded with.
+static void count_flag_operand(dx_fn_t *x, uint32_t b, const re_ir_op_t *op, uint32_t gi,
+                               const uint32_t *uqdef, uint32_t store) {
+    re_varnode_t v = op->in[0];
+    if (op->op != RE_OP_CMP || x->flive[gi] != 2 || v.space != RE_SPACE_UNIQUE ||
+        (op->extra != RE_SETF_ADD && op->extra != RE_SETF_SUB) || uqdef[v.offset] == DX_NONE)
+        return;
+    v = x->b[b].ir->ops[uqdef[v.offset] - x->opbase[b]].in[0];
+    if (v.space == RE_SPACE_UNIQUE && v.size && uqdef[v.offset] != DX_NONE)
+        count_stale(x, b, uqdef[v.offset], store);
+}
+
+static void count_reads(dx_fn_t *x, const re_ir_op_t *op, uint32_t store, uint32_t *last,
                         uint32_t *uqdef, uint32_t b) {
     for (unsigned i = self_sbb(op) ? 2u : 0u; i < 4; i++) {
         re_varnode_t v = op->in[i];
@@ -42,9 +63,9 @@ static void count_reads(dx_fn_t *x, const re_ir_op_t *op, uint32_t gi, uint32_t 
         } else if (v.space == RE_SPACE_UNIQUE && v.offset < x->nuniq &&
                    uqdef[v.offset] != DX_NONE) {
             x->uses[uqdef[v.offset]]++;
+            count_stale(x, b, uqdef[v.offset], store);
         }
     }
-    (void)gi;
 }
 
 static void count_args(dx_fn_t *x, unsigned n, uint32_t *last) {
@@ -57,25 +78,30 @@ static void count_args(dx_fn_t *x, unsigned n, uint32_t *last) {
     }
 }
 
-static bool flags_read_first(const dx_fn_t *x, uint32_t s) {
-    const re_ir_block_t *blk = s < x->nreal ? x->b[s].ir : NULL;
-    for (size_t k = 0; blk && k < blk->n_ops; k++) {
-        uint8_t o = (uint8_t)blk->ops[k].op;
-        if (o == RE_OP_CMP)
-            return false;
-        if (o == RE_OP_CBRANCH || o == RE_OP_SETCC || o == RE_OP_SELECT)
-            return true;
-    }
-    return false;
+// How an op reads the flags: 0 not at all, 1 for whether the result was zero, 2 for
+// anything else, which may be a question about the operands of the writer.
+static uint8_t cc_reads(const re_ir_op_t *op) {
+    if (op->op != RE_OP_CBRANCH && op->op != RE_OP_SETCC && op->op != RE_OP_SELECT)
+        return 0;
+    return (op->extra & 14u) == RE_CC_JE ? 1 : 2;
 }
 
-static bool reads_flags(const re_ir_op_t *op) {
-    if (op->op == RE_OP_CBRANCH || op->op == RE_OP_SETCC || op->op == RE_OP_SELECT)
-        return true;
+static uint8_t flags_read_first(const dx_fn_t *x, uint32_t s) {
+    const re_ir_block_t *blk = s < x->nreal ? x->b[s].ir : NULL;
+    for (size_t k = 0; blk && k < blk->n_ops; k++) {
+        if (blk->ops[k].op == RE_OP_CMP)
+            return 0;
+        if (cc_reads(&blk->ops[k]))
+            return cc_reads(&blk->ops[k]);
+    }
+    return 0;
+}
+
+static uint8_t reads_flags(const re_ir_op_t *op) {
     for (unsigned i = 0; i < 4; i++)
         if (op->in[i].size && op->in[i].space == RE_SPACE_FLAG)
-            return true;
-    return false;
+            return 2;
+    return cc_reads(op);
 }
 
 // Which flag writers are read: walking back from the block's end, a writer is live
@@ -84,9 +110,10 @@ static bool reads_flags(const re_ir_op_t *op) {
 // result of an add inline into its one real use.
 static void flag_liveness(dx_fn_t *x, uint32_t b) {
     const re_ir_block_t *blk = x->b[b].ir;
-    bool live = false;
+    uint8_t live = 0;
     for (uint32_t i = 0; i < dx_nsucc(x, b); i++)
-        live |= dx_succ(x, b, i) != DX_NONE && flags_read_first(x, dx_succ(x, b, i));
+        if (dx_succ(x, b, i) != DX_NONE)
+            widen(&live, flags_read_first(x, dx_succ(x, b, i)));
     for (size_t k = blk->n_ops; k-- > 0;) {
         const re_ir_op_t *op = &blk->ops[k];
         // lock xadd writes flags it does not model, so a compare before it is not what
@@ -94,17 +121,16 @@ static void flag_liveness(dx_fn_t *x, uint32_t b) {
         bool writer = op->op == RE_OP_CMP || op->op == RE_OP_XADD || op->out.space == RE_SPACE_FLAG;
         if (writer) {
             x->flive[dx_op_index(x, b, k)] = live;
-            live = false;
+            live = 0;
         }
-        if (reads_flags(op))
-            live = true;
+        widen(&live, reads_flags(op));
         if (op->op == RE_OP_CALL || op->op == RE_OP_CALLIND)
-            live = false;
+            live = 0;
     }
 }
 
 static void count_block(dx_fn_t *x, uint32_t b, uint32_t *uqdef) {
-    uint32_t last[DX_NREG];
+    uint32_t last[DX_NREG], store = DX_NONE;
     const re_ir_block_t *blk = x->b[b].ir;
     for (unsigned r = 0; r < DX_NREG; r++)
         last[r] = DX_NONE;
@@ -112,7 +138,10 @@ static void count_block(dx_fn_t *x, uint32_t b, uint32_t *uqdef) {
         const re_ir_op_t *op = &blk->ops[k];
         uint32_t gi = dx_op_index(x, b, k);
         if (op->op != RE_OP_CMP || x->flive[gi])
-            count_reads(x, op, gi, last, uqdef, b);
+            count_reads(x, op, store, last, uqdef, b);
+        count_flag_operand(x, b, op, gi, uqdef, store);
+        if (op->op == RE_OP_STORE)
+            store = gi;
         if (op->op == RE_OP_CALL || op->op == RE_OP_CALLIND) {
             count_args(x, x->call_nargs[gi], last);
             for (unsigned r = 0; r < DX_NREG; r++)

@@ -198,10 +198,11 @@ static bool lower_conditional(re_ir_func_t *f, re_arena_t *a, const re_insn_t *i
     re_varnode_t val, addr;
     re_ir_op_t o;
     if (set) {
+        // The destination is the r/m operand; the reg field means nothing here.
         o = x64_lower_mk(RE_OP_SETCC);
         o.extra = RE_INSN_OPCODE(in) & 15u;
-        o.out = re_ir_vn(RE_SPACE_REG, 1, in->reg);
-        return x64_lower_push(f, a, o);
+        o.out = in->is_mem ? x64_lower_uniq(f, 1) : re_ir_vn(RE_SPACE_REG, 1, in->rm);
+        return x64_lower_push(f, a, o) && (!in->is_mem || x64_ld_store_rm(f, a, in, o.out));
     }
     if (!in->is_mem) {
         o = x64_lower_mk(RE_OP_SELECT);

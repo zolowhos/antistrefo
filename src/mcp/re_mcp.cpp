@@ -12,6 +12,7 @@
 #include "mcp/re_mcp_db.h"
 #include "mcp/re_mcp_live.h"
 #include "mcp/re_mcp_tools.h"
+#include "mcp/session/re_mcp_session.h"
 
 #include <cstdio>
 #include <cstring>
@@ -406,5 +407,7 @@ int re_mcp_main(void) {
     _setmode(_fileno(stdin), _O_BINARY);
     _setmode(_fileno(stdout), _O_BINARY);
 #endif
-    return re_mcp_serve_files(stdin, stdout);
+    int rc = re_mcp_serve_files(stdin, stdout);
+    re_mcp_session_stop();
+    return rc;
 }

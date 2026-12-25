@@ -19,6 +19,13 @@ extern "C" {
 
 #define RE_CODE_PAGE 4096u
 
+// One executable section, and how many executable bytes the ones before it hold.
+typedef struct {
+    uint64_t va;
+    uint64_t len;
+    uint64_t first;
+} re_code_part_t;
+
 typedef struct {
     re_span_t img;           // the whole mapped file
     const re_image_t *image; // PE or ELF. PE-only passes use re_code_pe.
@@ -26,7 +33,11 @@ typedef struct {
     re_arena_t *arena;
     uint64_t base;   // image base, so a virtual address is absolute
     uint64_t n_code; // executable bytes, the size of the covered bitmap
-    uint64_t *bits;  // one bit per code byte, arena backed
+    // Every address asked about is looked up here, several times per instruction, so the
+    // ranges are read out of the section table once.
+    const re_code_part_t *parts;
+    uint16_t n_parts;
+    uint64_t *bits; // one bit per code byte, arena backed
     size_t n_words;
     re_limits_t lim; // the tier's caps; re_code_init sets the entry tier
     // Deep tier only, NULL in the entry tier. hostile has one byte per RE_CODE_PAGE of

@@ -81,8 +81,8 @@ static void summary_panes(re_report_t *r, const re_analysis_t *an, const char *p
                 partial ? RE_ST_WARN : RE_ST_NONE);
     re_panel_kv(&r->tui, &p[2], "indirect transfers", re_report_tmp(r, "%zu", an->xs.n_indirect),
                 an->xs.n_indirect ? RE_ST_WARN : RE_ST_NONE);
-    re_panel_kv(&r->tui, &p[2], "functions named", re_report_tmp(r, "%zu", RE_VEC_LEN(&an->sigs)),
-                RE_ST_NONE);
+    re_panel_kv(&r->tui, &p[2], "functions named",
+                re_report_tmp(r, "%zu", an->named + an->go_named), RE_ST_NONE);
     re_tui_compose(&r->tui, p, 3);
 }
 

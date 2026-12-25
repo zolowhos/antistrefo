@@ -6,6 +6,7 @@
 //           full data flow analysis, and a miss costs a parameter, not a wrong one.
 #include "features/code/re_stack.h"
 
+#include "features/code/x86/re_conv32.h"
 #include "utils/text/re_str.h"
 
 // Windows passes the first four integer arguments in rcx, rdx, r8, r9; SysV uses
@@ -201,6 +202,10 @@ void re_stack_analyze_abi(re_code_t *c, const re_func_t *f, re_arena_t *a, uint8
     out->tail_call = (f->flags & RE_FUNC_THUNK) != 0;
     out->homed = false;
     out->ret_xmm = false;
+    if (re_conv32_applies(c)) {
+        re_conv32_analyze(c, f, out);
+        return;
+    }
     while (va < f->va + f->size) {
         re_insn_t in;
         unsigned map;
@@ -258,11 +263,9 @@ uint8_t re_stack_abi_of(const re_image_t *im) {
 }
 
 const char *re_cc_name(uint8_t cc) {
-    if (cc == RE_CC_MS64)
-        return "ms64";
-    if (cc == RE_CC_SYSV)
-        return "sysv";
-    return "unknown";
+    static const char *const kNames[7] = {"unknown", "ms64",     "sysv",    "cdecl",
+                                          "stdcall", "fastcall", "thiscall"};
+    return cc < 7u ? kNames[cc] : kNames[0];
 }
 
 // The names are in the internal register numbering the flow walk uses, which is why
@@ -271,7 +274,17 @@ const char *re_cc_name(uint8_t cc) {
 static const char *const kMsNames[4] = {"rcx", "rdx", "r8", "r9"};
 static const char *const kSysvNames[6] = {"rdi", "rsi", "rdx", "rcx", "r8", "r9"};
 
+// Where an argument that no register carries lies when the function is entered.
+static const char *const kStackNames[6] = {"[esp+0x4]",  "[esp+0x8]",  "[esp+0xc]",
+                                           "[esp+0x10]", "[esp+0x14]", "[esp+0x18]"};
+
 const char *re_cc_arg_reg_name(uint8_t cc, uint32_t pos) {
+    if (cc >= RE_CC_CDECL && cc <= RE_CC_THISCALL) {
+        uint32_t regs = cc == RE_CC_FASTCALL ? 2u : (cc == RE_CC_THISCALL ? 1u : 0u);
+        if (pos < regs)
+            return pos ? "edx" : "ecx";
+        return pos - regs < 6u ? kStackNames[pos - regs] : "?";
+    }
     if (cc == RE_CC_MS64)
         return pos < 4u ? kMsNames[pos] : "?";
     if (cc == RE_CC_SYSV)

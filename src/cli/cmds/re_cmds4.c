@@ -5,6 +5,7 @@
 // Depends: re_decompile, re_dc_walk, re_func, re_stack, re_xref, re_prep, re_names.
 #include "cli/cmds/re_cmds3.h"
 
+#include "features/code/find/re_callers.h"
 #include "features/code/re_func.h"
 #include "features/code/re_jtable.h"
 #include "features/code/re_stack.h"
@@ -15,6 +16,7 @@
 #include "features/dec/re_cfg.h"
 #include "features/dec/re_dc_print.h"
 #include "features/dec/re_decompile.h"
+#include "features/disasm/lower/re_x64_byte.h"
 #include "features/flow/re_names.h"
 #include "features/golang/abi/re_gopat.h"
 #include "utils/json/re_json.h"
@@ -38,7 +40,7 @@ static bool pick_func(re_ctx_t *ctx, const re_fscan_t *scan, const re_pe_t *pe, 
 static void build_xrefs_and_names(re_ctx_t *ctx, re_pe_t *pe, re_code_t *code, re_fscan_t *scan,
                                   re_xrefset_t *xs, re_names_stat_t *nm) {
     re_vset_t vs;
-    re_xref_build(code, scan, pe, ctx->arena, xs);
+    re_xref_build_image(code, scan, code->image, ctx->arena, xs);
     re_vtable_scan(pe, code, ctx->arena, &vs);
     re_names_apply(pe, code, scan, &vs, ctx->arena, nm);
 }
@@ -54,15 +56,18 @@ static void write_edge(re_jw_t *w, const re_xref_t *x) {
     re_jw_obj_end(w);
 }
 
-static void write_refs(re_jw_t *w, const char *key, const re_xrefset_t *xs, re_arena_t *a,
-                       uint64_t va, uint64_t size, bool into) {
+static void write_refs(re_jw_t *w, const char *key, const re_xrefset_t *xs, const re_fscan_t *scan,
+                       const re_pe_t *pe, re_arena_t *a, const re_func_t *fn, bool into) {
     re_vec_t idx;
-    size_t i, n;
+    size_t i;
     re_vec_init(&idx, sizeof(uint32_t));
-    n = into ? re_xref_into(xs, a, va, size, 32, &idx) : re_xref_out_of(xs, a, va, size, 32, &idx);
+    if (into)
+        re_callers_of(xs, scan, pe, a, fn, 32, &idx);
+    else
+        re_callees_of(xs, scan, pe, a, fn, 32, &idx);
     re_jw_key(w, key);
     re_jw_arr(w);
-    for (i = 0; i < n; i++) {
+    for (i = 0; i < RE_VEC_LEN(&idx); i++) {
         uint32_t at = *RE_VEC_PTR(&idx, uint32_t, i);
         write_edge(w, RE_VEC_PTR(&xs->fwd, re_xref_t, at));
     }
@@ -118,16 +123,6 @@ static const char *mem_op_kind(const re_insn_t *in) {
     return "load";
 }
 
-// Memory access width: byte opcodes stay 1 even when the default opsize is 4.
-static uint8_t mem_op_size(const re_insn_t *in) {
-    unsigned map = RE_INSN_MAP(in);
-    unsigned op = RE_INSN_OPCODE(in);
-    if (map == 0 && (op == 0x80 || op == 0x82 || op == 0x88 || op == 0x8A || op == 0xC6 ||
-                     op == 0xFE || op == 0xF6 || (op <= 0x3E && (op & 1u) == 0)))
-        return 1;
-    return in->opsize ? in->opsize : 8;
-}
-
 // Paginated [reg+/-disp] ops. When at is inside the function, the page starts there
 // so a large body does not truncate past the decompile site.
 void re_decomp_mem_ops(re_jw_t *w, re_code_t *code, const re_func_t *fn, uint64_t at,
@@ -155,7 +150,7 @@ void re_decomp_mem_ops(re_jw_t *w, re_code_t *code, const re_func_t *fn, uint64_
                 re_jw_khex(w, "va", va, 16);
                 re_jw_kcstr(w, "reg", reg ? reg : "?");
                 re_jw_ki64(w, "disp", in.disp);
-                re_jw_ku64(w, "size", mem_op_size(&in));
+                re_jw_ku64(w, "size", re_x64_mem_size(&in));
                 re_jw_kcstr(w, "op", mem_op_kind(&in));
                 re_jw_obj_end(w);
                 shown++;
@@ -171,7 +166,7 @@ void re_decomp_mem_ops(re_jw_t *w, re_code_t *code, const re_func_t *fn, uint64_
 static void write_decomp(re_ctx_t *ctx, re_span_t img, re_pe_t *pe, re_code_t *code,
                          const re_func_t *fn, uint64_t at, const re_stack_t *st, bool ok,
                          const re_strbuf_t *text, const re_names_stat_t *nm, re_vec_t *sites,
-                         re_xrefset_t *xs) {
+                         const re_fscan_t *scan, re_xrefset_t *xs) {
     re_jw_t w;
     re_jw_init(&w, ctx->arena);
     re_envelope(&w, "decompile", img, pe);
@@ -200,8 +195,8 @@ static void write_decomp(re_ctx_t *ctx, re_span_t img, re_pe_t *pe, re_code_t *c
     }
     re_jw_kstr(&w, "source", src);
     write_map(&w, sites, xs);
-    write_refs(&w, "callers", xs, ctx->arena, fn->va, fn->size, true);
-    write_refs(&w, "callees", xs, ctx->arena, fn->va, fn->size, false);
+    write_refs(&w, "callers", xs, scan, pe, ctx->arena, fn, true);
+    write_refs(&w, "callees", xs, scan, pe, ctx->arena, fn, false);
     re_jw_obj_end(&w);
     re_jw_flush(&w, re_ctx_out(ctx));
 }
@@ -249,7 +244,7 @@ int re_cmd_decompile(re_ctx_t *ctx, const char *path, int argc, char **argv) {
     re_stack_t st;
     re_strbuf_t text;
     re_names_stat_t nm;
-    re_vec_t tables;
+    re_vec_t tables, known;
     re_vec_t sites;
     const re_func_t *fn = NULL;
     uint64_t at = 0;
@@ -258,16 +253,17 @@ int re_cmd_decompile(re_ctx_t *ctx, const char *path, int argc, char **argv) {
         return re_cmd_decompile_new(ctx, path, argc, argv);
     if (decomp_from_db(ctx, path, argc, argv))
         return re_err_ok(ctx->err) ? 0 : re_err_exit_code(ctx->err->code);
-    if (!re_prepare(ctx, path, &f, &pe, &code))
+    if (!re_prep_scan(ctx, path, &f, &pe, &code, &scan, NULL))
         return re_err_exit_code(ctx->err->code);
-    re_func_scan(&code, ctx->arena, &scan);
     re_prep_names(ctx, path, NULL, &code, &scan, NULL);
-    if (!re_pick_func_at(ctx, &scan, &pe, re_cmd_positional(argc, argv, 1), &at, &fn)) {
+    // The naming pass below writes into the table, so it needs one of its own.
+    if (!re_prep_own(ctx, &code, &scan) ||
+        !re_pick_func_at(ctx, &scan, &pe, re_cmd_positional(argc, argv, 1), &at, &fn)) {
         re_file_close(&f);
         return re_err_exit_code(ctx->err->code);
     }
     build_xrefs_and_names(ctx, &pe, &code, &scan, &xs, &nm);
-    re_stack_analyze_abi(&code, fn, ctx->arena, RE_CC_MS64, &st);
+    re_stack_analyze_abi(&code, fn, ctx->arena, re_stack_abi_of(code.image), &st);
     re_stack_apply_image(&st, &pe);
     re_vec_init(&tables, sizeof(re_jtable_t));
     re_jtable_scan(&code, &scan, ctx->arena, &tables);
@@ -275,6 +271,8 @@ int re_cmd_decompile(re_ctx_t *ctx, const char *path, int argc, char **argv) {
     memset(&d, 0, sizeof(d));
     d.code = &code;
     d.jtables = &tables;
+    re_algo_tables(code.image, ctx->arena, &known);
+    d.tables = &known;
     d.xrefs = &xs;
     d.arena = ctx->arena;
     d.sites = &sites;
@@ -283,7 +281,7 @@ int re_cmd_decompile(re_ctx_t *ctx, const char *path, int argc, char **argv) {
     ok = re_decompile_ok(&d, fn);
     if (ok)
         re_decompile_func(&d, fn, &st, &text);
-    write_decomp(ctx, f.whole, &pe, &code, fn, at, &st, ok, &text, &nm, &sites, &xs);
+    write_decomp(ctx, f.whole, &pe, &code, fn, at, &st, ok, &text, &nm, &sites, &scan, &xs);
     re_file_close(&f);
     return 0;
 }
@@ -298,10 +296,9 @@ int re_cmd_jtables(re_ctx_t *ctx, const char *path, int argc, char **argv) {
     re_vec_t tables;
     (void)argc;
     (void)argv;
-    if (!re_prepare(ctx, path, &f, &pe, &code))
+    if (!re_prep_scan(ctx, path, &f, &pe, &code, &scan, NULL))
         return re_err_exit_code(ctx->err->code);
     re_vec_init(&tables, sizeof(re_jtable_t));
-    re_func_scan(&code, ctx->arena, &scan);
     size_t total = re_jtable_scan(&code, &scan, ctx->arena, &tables);
     re_jw_t w;
     re_jw_init(&w, ctx->arena);
@@ -357,16 +354,44 @@ static void cfg_block(re_jw_t *w, const re_cfg_block_t *b, const re_func_t *fn, 
 // The edges of one block, as successor indices. A tail call names no destination
 // because there is none inside the function, which is the whole point of it.
 static void cfg_edges(re_jw_t *w, const re_cfg_t *g, size_t from) {
-    for (size_t i = 0; i < RE_VEC_LEN(&g->edges); i++) {
+    for (size_t i = re_cfg_first_edge(g, from); i < RE_VEC_LEN(&g->edges); i++) {
         const re_cfg_edge_t *e = RE_VEC_PTR(&g->edges, re_cfg_edge_t, i);
         if (e->from != from)
-            continue;
+            break;
         re_jw_obj(w);
         re_jw_kcstr(w, "kind", re_cfg_edge_name(e->kind));
         if (e->to >= 0)
             re_jw_ku64(w, "to", (uint64_t)e->to);
         re_jw_obj_end(w);
     }
+}
+
+// The blocks and their edges, whole unless the caller asked for a page. A page keeps the
+// graph's own block numbers, so an edge may name a block on another page, and says in
+// "more" whether blocks remain: "truncated" already means the scan cut the function short.
+static void cfg_lists(re_jw_t *w, const re_ctx_t *ctx, const re_cfg_t *g, const re_func_t *fn) {
+    size_t from, to;
+    if (re_ctx_window(ctx, RE_VEC_LEN(&g->blocks), &from, &to)) {
+        re_jw_ku64(w, "shown", to - from);
+        re_jw_kbool(w, "more", to < RE_VEC_LEN(&g->blocks));
+    }
+    re_jw_key(w, "block_list");
+    re_jw_arr(w);
+    for (size_t i = from; i < to; i++)
+        cfg_block(w, RE_VEC_PTR(&g->blocks, re_cfg_block_t, i), fn, i);
+    re_jw_arr_end(w);
+    re_jw_key(w, "succ");
+    re_jw_arr(w);
+    for (size_t i = from; i < to; i++) {
+        re_jw_obj(w);
+        re_jw_ku64(w, "from", i);
+        re_jw_key(w, "to");
+        re_jw_arr(w);
+        cfg_edges(w, g, i);
+        re_jw_arr_end(w);
+        re_jw_obj_end(w);
+    }
+    re_jw_arr_end(w);
 }
 
 // One region and the evidence behind it. The evidence fields are reported even when
@@ -411,10 +436,8 @@ int re_cmd_regions(re_ctx_t *ctx, const char *path, int argc, char **argv) {
     (void)argv;
     if (re_report_wanted(ctx))
         return re_render_regions(ctx, path);
-    if (!re_prepare(ctx, path, &f, &pe, &code))
+    if (!re_prep_scan(ctx, path, &f, &pe, &code, &scan, &xs))
         return re_err_exit_code(ctx->err->code);
-    re_func_scan(&code, ctx->arena, &scan);
-    re_xref_build(&code, &scan, &pe, ctx->arena, &xs);
     re_vec_init(&out, sizeof(re_region_t));
     re_region_scan(&code, &scan, &xs, &pe, win, &out, &truncated, ctx->arena);
     re_jw_t w;
@@ -446,15 +469,14 @@ int re_cmd_cfg(re_ctx_t *ctx, const char *path, int argc, char **argv) {
     const re_func_t *fn = NULL;
     if (re_report_wanted(ctx))
         return re_render_cfg(ctx, path, re_cmd_positional(argc, argv, 1));
-    if (!re_prepare(ctx, path, &f, &pe, &code))
+    if (!re_prep_scan(ctx, path, &f, &pe, &code, &scan, NULL))
         return re_err_exit_code(ctx->err->code);
-    re_func_scan(&code, ctx->arena, &scan);
     re_prep_names(ctx, path, NULL, &code, &scan, NULL);
     if (!pick_func(ctx, &scan, &pe, re_cmd_positional(argc, argv, 1), &fn)) {
         re_file_close(&f);
         return re_err_exit_code(ctx->err->code);
     }
-    bool ok = re_cfg_build(&code, fn, &g, ctx->arena);
+    bool ok = re_cfg_of(ctx, &code, &scan, fn, &g);
     re_jw_t w;
     re_jw_init(&w, ctx->arena);
     re_envelope(&w, "cfg", f.whole, &pe);
@@ -469,23 +491,7 @@ int re_cmd_cfg(re_ctx_t *ctx, const char *path, int argc, char **argv) {
     re_jw_ku64(&w, "unknown_terminators", g.n_unknown);
     re_jw_ku64(&w, "unresolved_edges", g.n_unresolved);
     re_jw_kbool(&w, "truncated", g.truncated);
-    re_jw_key(&w, "block_list");
-    re_jw_arr(&w);
-    for (size_t i = 0; i < RE_VEC_LEN(&g.blocks); i++)
-        cfg_block(&w, RE_VEC_PTR(&g.blocks, re_cfg_block_t, i), fn, i);
-    re_jw_arr_end(&w);
-    re_jw_key(&w, "succ");
-    re_jw_arr(&w);
-    for (size_t i = 0; i < RE_VEC_LEN(&g.blocks); i++) {
-        re_jw_obj(&w);
-        re_jw_ku64(&w, "from", i);
-        re_jw_key(&w, "to");
-        re_jw_arr(&w);
-        cfg_edges(&w, &g, i);
-        re_jw_arr_end(&w);
-        re_jw_obj_end(&w);
-    }
-    re_jw_arr_end(&w);
+    cfg_lists(&w, ctx, &g, fn);
     re_jw_obj_end(&w);
     re_jw_flush(&w, re_ctx_out(ctx));
     re_file_close(&f);

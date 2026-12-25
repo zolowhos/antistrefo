@@ -7,6 +7,8 @@
 
 #include "features/code/re_func_priv.h"
 #include "features/code/re_seeds.h"
+#include "features/code/x86/re_walk32.h"
+#include "features/eh/re_eh_piece.h"
 #include "features/pe/re_pe.h"
 
 #include <string.h>
@@ -17,6 +19,7 @@ static void name_exports(const re_pe_t *pe, re_fscan_t *out);
 
 void re_fscan_init(re_fscan_t *s) {
     re_vec_init(&s->funcs, sizeof(re_func_t));
+    s->linked = 0;
     re_vec_init(&s->edges, sizeof(re_edge_t));
     s->truncated = false;
     s->partial = false;
@@ -79,6 +82,19 @@ static void unwind_pass(walk_t *w) {
     }
 }
 
+// A byte test says "sub rsp, 0x28" looks like a prologue. Inside a function the compiler
+// already described, that is a stack adjustment mid body, and starting one there is how one
+// real function became two.
+static bool in_record(const re_code_t *c, uint64_t at) {
+    const re_pe_t *pe = re_code_pe(c);
+    re_pe_unwind_t u;
+    re_image_bound_t b;
+    if (pe)
+        return re_pe_unwind_covering(pe, (uint32_t)(at - c->base), &u) &&
+               c->base + re_pe_unwind_fn_begin(&u) != at;
+    return c->image && re_image_bound_covering(c->image, at, &b) && b.va != at;
+}
+
 // The prologue sweep. Functions reached only through a vtable or a driver
 // dispatch table are not pointed at by any call, so without this pass they are
 // invisible. It is a byte test, not a decode, and it only starts a walk on
@@ -92,15 +108,7 @@ static void sweep(walk_t *w) {
             re_func_t f;
             if (re_code_covered(w->code, at, 1) || re_code_hostile(w->code, at))
                 continue;
-            // A byte test says "sub rsp, 0x28" looks like a prologue. Inside a
-            // function the compiler already described, that is a stack adjustment
-            // mid body, and starting one there is how one real function became two.
-            re_pe_unwind_t u;
-            if (re_code_pe(w->code) &&
-                re_pe_unwind_covering(re_code_pe(w->code), (uint32_t)(at - w->code->base), &u) &&
-                w->code->base + re_pe_unwind_fn_begin(&u) != at)
-                continue;
-            if (!re_walk_looks_like_start(w->code, at))
+            if (in_record(w->code, at) || !re_walk_looks_like_start(w->code, at))
                 continue;
             re_walk_func(w, at, &f);
             if (f.n_insns == 0)
@@ -126,6 +134,18 @@ static void adopt_unwind(const re_pe_t *pe, re_vec_t *funcs) {
         f->flags |= RE_FUNC_UNWIND;
         if (re_pe_unwind_fn_end(&u) > u.begin)
             f->size = re_pe_unwind_fn_end(&u) - u.begin;
+    }
+}
+
+// The same for a Linux file, whose unwind records say where each function stops.
+static void adopt_bounds(const re_image_t *im, re_vec_t *funcs) {
+    for (size_t i = 0; i < RE_VEC_LEN(funcs); i++) {
+        re_func_t *f = RE_VEC_PTR(funcs, re_func_t, i);
+        re_image_bound_t b;
+        if (!re_image_bound_covering(im, f->va, &b) || b.va != f->va || b.end <= b.va)
+            continue;
+        f->flags |= RE_FUNC_UNWIND;
+        f->size = (uint32_t)(b.end - b.va);
     }
 }
 
@@ -156,7 +176,7 @@ static void count_edges(re_fscan_t *s) {
         RE_VEC_PTR(&s->funcs, re_func_t, i)->out_edges = 0;
     for (size_t i = 0; i < RE_VEC_LEN(&s->edges); i++) {
         const re_edge_t *e = RE_VEC_PTR(&s->edges, re_edge_t, i);
-        long f = re_func_index_of(s, e->from);
+        long f = re_func_owner_of(s, e);
         if (f >= 0)
             RE_VEC_PTR(&s->funcs, re_func_t, (size_t)f)->out_edges++;
     }
@@ -219,7 +239,10 @@ static void walk_setup(walk_t *w, re_code_t *c, re_arena_t *a, re_fscan_t *out, 
     w->entry_rva = re_code_pe(c) ? re_code_pe(c)->entry_rva : 0;
     if (!re_code_pe(c) && c->image && c->image->entry_va >= c->base)
         w->entry_rva = (uint32_t)(c->image->entry_va - c->base);
+    w->x86 = re_x86_image(c);
     re_vec_init(&w->blocks, sizeof(uint64_t));
+    re_vec_init(&w->later, sizeof(uint64_t));
+    re_vec_init(&w->ptrs, sizeof(uint64_t));
     w->queued = (uint64_t *)re_arena_calloc(a, c->n_words ? c->n_words : 1u, sizeof(uint64_t));
     if (!c->lim.deep)
         return;
@@ -228,8 +251,20 @@ static void walk_setup(walk_t *w, re_code_t *c, re_arena_t *a, re_fscan_t *out, 
     w->tricks = (re_trick_t *)re_arena_calloc(a, RE_TRICK_SLOTS, sizeof(re_trick_t));
 }
 
+// Catch bodies, unwind steps, filters and __finally bodies: the exception tables call them
+// and nothing else does, and the short ones open with no prologue a sweep would know.
+static void piece_pass(walk_t *w, const re_fscan_t *out) {
+    re_vec_t pieces;
+    if (!re_eh_pieces(w->code, out, w->a, &pieces))
+        return;
+    for (size_t i = 0; i < RE_VEC_LEN(&pieces); i++)
+        re_walk_queue(w, RE_VEC_PTR(&pieces, re_eh_piece_t, i)->va);
+    re_walk_drain(w, 0);
+}
+
 // Everything after the queue: the unwind table (trust scored in the deep tier), the
-// prologue sweep, and in the deep tier the gap sweep, each draining what it queued.
+// prologue sweep, and in the deep tier the gap sweep, each draining what it queued. Last,
+// whatever the unwind table states and none of them came to first.
 static void later_passes(walk_t *w, re_fscan_t *out) {
     if (w->code->lim.deep) {
         out->stat.pdata_walked = re_fdeep_pdata(w);
@@ -237,13 +272,23 @@ static void later_passes(walk_t *w, re_fscan_t *out) {
     } else {
         unwind_pass(w);
     }
-    sweep(w);
+    if (w->x86)
+        re_x86_pointers(w);
+    piece_pass(w, out);
+    if (w->x86) {
+        re_x86_gaps(w);
+    } else {
+        sweep(w);
+    }
     // The entry tier leaves the calls those two passes found unwalked; walking them
     // would change its answer, which the cache and the tests both pin.
     if (w->code->lim.deep) {
         re_walk_drain(w, 0);
         out->stat.gap_found = re_fdeep_gaps(w);
     }
+    re_vec_sort(&out->funcs, cmp_va, NULL);
+    if (re_walk_stated(w) && w->code->lim.deep)
+        re_walk_drain(w, 0);
     out->stat.tricks = w->n_tricks;
     out->stat.pdata_rejected = w->rejected;
     out->stat.gap_rounds = w->rounds;
@@ -296,11 +341,14 @@ void re_func_scan(re_code_t *c, re_arena_t *a, re_fscan_t *out) {
     {
         const re_pe_t *pe = re_code_pe(c);
         if (pe) {
+            re_seed_cover_exports(pe, c);
             if (pe->entry_rva)
                 re_walk_queue(&w, c->base + pe->entry_rva);
             for (size_t i = 0; i < RE_VEC_LEN(&pe->exports); i++) {
                 const re_pe_exp_t *e = RE_VEC_PTR(&pe->exports, re_pe_exp_t, i);
-                if (e->rva)
+                // A forwarder names a function of another file, and what lies here is that
+                // name. Where the export table is part of .text it would decode.
+                if (e->rva && !re_pe_export_forwarder(pe, e->rva).n)
                     re_walk_queue(&w, c->base + e->rva);
             }
             re_seed_collect(pe, c, a, &seeds);
@@ -314,11 +362,16 @@ void re_func_scan(re_code_t *c, re_arena_t *a, re_fscan_t *out) {
     // a seed that lands inside a function found the ordinary way is skipped as covered.
     for (size_t i = 0; i < RE_VEC_LEN(&seeds); i++)
         re_walk_queue(&w, RE_VEC_AT(&seeds, re_seed_t, i).va);
+    if (w.x86)
+        re_x86_calls(&w);
     re_walk_drain(&w, 0);
     later_passes(&w, out);
     if (re_code_pe(c))
         adopt_unwind(re_code_pe(c), &out->funcs);
+    else if (c->image)
+        adopt_bounds(c->image, &out->funcs);
     re_vec_sort(&out->funcs, cmp_va, NULL);
+    re_func_link(out);
     mark_record_overlaps(out);
     if (re_code_pe(c))
         name_exports(re_code_pe(c), out);
@@ -382,6 +435,7 @@ const re_func_t *re_func_ensure(re_code_t *c, re_fscan_t *scan, re_arena_t *a, u
     re_walk_queue(&w, va);
     re_walk_drain(&w, 0);
     re_vec_sort(&scan->funcs, cmp_va, NULL);
+    re_func_link(scan);
     mark_record_overlaps(scan);
     if (c->image)
         name_image_syms(c->image, scan);
@@ -390,23 +444,6 @@ const re_func_t *re_func_ensure(re_code_t *c, re_fscan_t *scan, re_arena_t *a, u
         return NULL;
     have = re_func_at(scan, (size_t)idx);
     return (have && have->va == va) ? have : NULL;
-}
-
-long re_func_index_of(const re_fscan_t *s, uint64_t va) {
-    size_t lo = 0;
-    size_t hi = RE_VEC_LEN(&s->funcs);
-    while (lo < hi) {
-        size_t mid = lo + (hi - lo) / 2;
-        const re_func_t *f = RE_VEC_PTR(&s->funcs, re_func_t, mid);
-        if (va < f->va) {
-            hi = mid;
-        } else if (va >= f->va + f->size) {
-            lo = mid + 1;
-        } else {
-            return (long)mid;
-        }
-    }
-    return -1;
 }
 
 // How many transfers leave this function. The count was taken when the scan

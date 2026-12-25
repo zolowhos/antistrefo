@@ -43,23 +43,27 @@ static void stack_strings(const re_flow_stat_t *fl, re_strbuf_t *out) {
     }
 }
 
+void dx_init(dx_fn_t *x, dx_cache_t *cache, const re_decomp_t *d, const re_func_t *f) {
+    memset(x, 0, sizeof(*x));
+    memset(cache, 0, sizeof(*cache));
+    re_vec_init(&cache->sums, sizeof(dx_sum_t));
+    re_vec_init(&x->vars, sizeof(dx_var_t));
+    x->cache = cache;
+    x->d = d;
+    x->f = f;
+    x->code = d->code;
+    x->a = d->arena;
+}
+
 bool dx_decompile(const re_decomp_t *d, const re_func_t *f, const re_stack_t *st,
                   re_strbuf_t *out) {
     dx_fn_t x;
     re_flow_stat_t fl;
     dx_cache_t cache;
-    memset(&x, 0, sizeof(x));
-    memset(&cache, 0, sizeof(cache));
-    re_vec_init(&cache.sums, sizeof(dx_sum_t));
-    x.cache = &cache;
-    x.d = d;
-    x.f = f;
+    dx_init(&x, &cache, d, f);
     x.st = st;
-    x.code = d->code;
-    x.a = d->arena;
     // The image (or the stack pass) already chose. Do not invent ms64 for unknown.
     x.cc = st ? st->cc : RE_CC_UNKNOWN;
-    re_vec_init(&x.vars, sizeof(dx_var_t));
     if (!dx_build(&x))
         return false;
     re_flow_stat_init(&fl, x.a);

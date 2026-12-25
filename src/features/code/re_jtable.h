@@ -28,14 +28,14 @@ typedef struct {
     uint64_t table_va; // first entry
     uint64_t at;       // the indirect branch that dispatches through it
     uint64_t func_va;  // the function it belongs to
-    uint32_t count;    // entries, known because the run terminated
+    uint32_t count;    // entries, known because the run ended, another table began, or bound
     uint32_t bound;    // case count from the bounds check, 0 when there was none
     uint8_t width;     // 4 or 8 bytes per entry
     uint8_t encoding;  // 0 absolute VA, 1 RVA, 2 offset from table_va
 } re_jtable_t;
 
-// Scan every function that ends in an indirect branch. Candidates come from the
-// data references the walk already recorded, so nothing is decoded a second time.
+// Find the table behind every indirect jump the walk recorded. A function may have any
+// number of them, and each gets the table read in the run of instructions before it.
 size_t re_jtable_scan(re_code_t *c, const re_fscan_t *scan, re_arena_t *a, re_vec_t *out);
 
 // The target of entry i, in the same encoding the table was read with, or 0 when

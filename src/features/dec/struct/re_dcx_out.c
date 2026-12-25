@@ -160,12 +160,11 @@ static bool nocf_thunk(const dx_fn_t *x) {
 }
 
 void dx_header(dx_fn_t *x, const dx_st_t *s, re_strbuf_t *o) {
-    static const char *const kCc[] = {"unknown", "ms64", "sysv"};
     const char *name = x->f->name.n
                            ? dx_text(x->a, 0, 8, "%.*s", (int)x->f->name.n, x->f->name.p).s
                            : dx_text(x->a, 0, 8, "sub_%llX", (unsigned long long)x->f->va).s;
     re_strbuf_appendf(o, "// %s @ 0x%llX, size 0x%X, %s", name, (unsigned long long)x->f->va,
-                      (unsigned)x->f->size, kCc[x->cc < 3 ? x->cc : 0]);
+                      (unsigned)x->f->size, re_cc_name(x->cc));
     if (x->n_unlowered)
         re_strbuf_appendf(o, ", %u instruction(s) not lifted", x->n_unlowered);
     re_strbuf_puts(o, "\n");
