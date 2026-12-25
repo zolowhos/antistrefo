@@ -5,6 +5,9 @@
 #       graph; this proves that the command hands it the tables, functions and imports
 #       it needs, and that no field a reader already parses changed its name.
 
+# Before version 4, CMake drops empty list elements unless a script asks for newer rules.
+cmake_minimum_required(VERSION 3.25)
+
 # Write the fixture that emit names, and leave its report in out: JSON, then text.
 function(report emit out_json out_text)
     execute_process(COMMAND "${EMITTER}" --emit-${emit} "${WORK}_${emit}.sys" RESULT_VARIABLE rc)
