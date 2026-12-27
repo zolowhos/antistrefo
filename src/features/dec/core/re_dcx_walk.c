@@ -217,6 +217,13 @@ static bool order_insns(dx_fn_t *x, uint64_t lo) {
     return true;
 }
 
+static void prove_pointers(dx_fn_t *x) {
+    re_ptrcall_t p;
+    re_ptrcall_init(&p, x->code, x->d->scan, x->d->xrefs, x->d->jtables, x->a);
+    re_ptrcall_insns(&p, (const re_insn_t *)(const void *)x->insns.base, RE_VEC_LEN(&x->insns),
+                     &x->ptrs);
+}
+
 // Decode everything reachable from the entry inside the function's extent. Returns the
 // block start map, one byte per byte, for the graph builder to cut blocks with.
 uint8_t *dx_walk(dx_fn_t *x, uint64_t *lo) {
@@ -233,6 +240,7 @@ uint8_t *dx_walk(dx_fn_t *x, uint64_t *lo) {
         walk_from(x, &k, RE_VEC_AT(&k.work, uint64_t, i));
     if (!order_insns(x, k.lo))
         return NULL;
+    prove_pointers(x);
     *lo = k.lo;
     return k.seen;
 }

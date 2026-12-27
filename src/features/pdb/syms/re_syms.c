@@ -1,4 +1,4 @@
-// re_syms.c - CodeView symbol records from publics, globals, and modules.
+// re_syms.c - CodeView symbol records from the record stream and the modules.
 // Module: feature (C11).
 // Owns: the names and frame sizes a record states, and the VA when a section exists.
 // Depends: re_syms.h, re_cv.h. A short record is skipped, not padded out.
@@ -14,9 +14,10 @@ typedef struct {
     uint32_t offset;
 } proc_cur_t;
 
-static uint64_t place_va(const re_image_t *im, uint16_t section, uint32_t offset) {
+static uint64_t place_va(const re_image_t *im, const re_pdb_t *p, uint16_t section,
+                         uint32_t offset) {
     const re_image_sec_t *sec;
-    if (!im || section == 0)
+    if (!im || p->moved || section == 0)
         return 0;
     sec = re_image_sec(im, (uint16_t)(section - 1u));
     if (!sec)
@@ -42,7 +43,7 @@ static void add_pub(const re_msf_t *m, const re_msf_stream_t *s, uint32_t off, u
     memset(&pub, 0, sizeof(pub));
     pub.section = seg;
     pub.offset = disp;
-    pub.va = place_va(im, seg, disp);
+    pub.va = place_va(im, out, seg, disp);
     pub.name = name;
     RE_VEC_PUSH(&out->publics, a, pub);
 }
@@ -60,7 +61,7 @@ static void add_global(const re_msf_t *m, const re_msf_stream_t *s, uint32_t off
     memset(&g, 0, sizeof(g));
     g.section = seg;
     g.offset = disp;
-    g.va = place_va(im, seg, disp);
+    g.va = place_va(im, out, seg, disp);
     g.name = name;
     RE_VEC_PUSH(&out->globals, a, g);
 }
@@ -84,7 +85,7 @@ static void add_proc(const re_msf_t *m, const re_msf_stream_t *s, uint32_t off, 
     proc.offset = disp;
     proc.size = size;
     proc.type_index = type;
-    proc.va = place_va(im, seg, disp);
+    proc.va = place_va(im, out, seg, disp);
     proc.name = name;
     if (!RE_VEC_PUSH(&out->procs, a, proc))
         return;
@@ -150,6 +151,8 @@ static void one_sym(const re_msf_t *m, const re_msf_stream_t *s, uint32_t data, 
         add_pub(m, s, data, len, im, a, out);
     else if (is_proc(kind))
         add_proc(m, s, data, len, im, a, out, cur);
+    else if (out->names_only)
+        return;
     else if (kind == RE_CV_S_FRAMEPROC)
         add_frame(m, s, data, len, out, cur);
     else if (kind == RE_CV_S_REGREL32 || kind == RE_CV_S_BPREL32 || kind == RE_CV_S_LOCAL)
@@ -176,30 +179,16 @@ static void walk(const re_msf_t *m, const re_msf_stream_t *s, uint32_t at, uint3
     }
 }
 
-void re_syms_publics(const re_msf_t *m, const re_msf_stream_t *s, re_image_t *im, re_arena_t *a,
+void re_syms_records(const re_msf_t *m, const re_msf_stream_t *s, re_image_t *im, re_arena_t *a,
                      re_pdb_t *out) {
-    uint32_t hash = 0;
-    uint32_t end;
-    if (!s || s->size < 28u || !re_msf_u32(m, s, 0, &hash))
-        return;
-    end = 28u + hash;
-    if (end < 28u || end > s->size)
-        end = s->size;
-    walk(m, s, 28u, end, im, a, out);
+    if (s)
+        walk(m, s, 0, s->size, im, a, out);
 }
 
-void re_syms_globals(const re_msf_t *m, const re_msf_stream_t *s, re_image_t *im, re_arena_t *a,
-                     re_pdb_t *out) {
+void re_syms_module(const re_msf_t *m, const re_msf_stream_t *s, uint32_t bytes, re_image_t *im,
+                    re_arena_t *a, re_pdb_t *out) {
     uint32_t sig = 0;
-    uint32_t at = 0;
-    if (!s || s->size < 4u)
+    if (!s || bytes > s->size || !re_msf_u32(m, s, 0, &sig) || sig != 4u)
         return;
-    if (re_msf_u32(m, s, 0, &sig) && (sig == 4u || sig == 1u || sig == 2u))
-        at = 4u;
-    walk(m, s, at, s->size, im, a, out);
-}
-
-void re_syms_module(const re_msf_t *m, const re_msf_stream_t *s, re_image_t *im, re_arena_t *a,
-                    re_pdb_t *out) {
-    re_syms_globals(m, s, im, a, out);
+    walk(m, s, 4u, bytes, im, a, out);
 }

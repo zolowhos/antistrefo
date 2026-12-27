@@ -1,11 +1,12 @@
 // re_names.c - names and call targets recovered from the image's own tables.
 // Module: feature (C11).
 // Owns: vtable slot naming, the two x64 virtual call forms, and the EH scopes.
-// Depends: re_names.h, re_demangle. Sits in flow because a recovered call target
+// Depends: re_names.h, re_eh, re_demangle. Sits in flow because a recovered call target
 //           is flow recovery. Every name here was stated by the image or derived
 //           from one of its own tables, never guessed from a pattern.
 #include "features/flow/re_names.h"
 
+#include "features/eh/re_eh.h"
 #include "features/lib/re_demangle.h"
 
 #include <stdio.h>
@@ -158,70 +159,33 @@ static void vcall_scan(names_ctx_t *x, re_code_t *code, const re_fscan_t *scan) 
     }
 }
 
-// One scope table entry, read from the mapped image. The low two bits of the
-// begin field carry the entry kind, and only the plain try form has both ends
-// free of them; a filter or a finally is left for a later pass.
-static bool eh_entry(const re_pe_t *pe, const re_pe_unwind_t *u, uint64_t at, re_eh_scope_t *s) {
-    uint32_t w[4];
-    uint32_t begin_rel, end_rel;
-    if (at + 16 > pe->img.n)
-        return false;
-    for (int i = 0; i < 4; i++) {
-        uint64_t p = at + (uint64_t)i * 4u;
-        w[i] = (uint32_t)pe->img.p[p] | ((uint32_t)pe->img.p[p + 1] << 8) |
-               ((uint32_t)pe->img.p[p + 2] << 16) | ((uint32_t)pe->img.p[p + 3] << 24);
+static void eh_scan(names_ctx_t *x, const re_image_t *im) {
+    re_vec_t raw;
+    re_vec_t *v = &x->st->scopes;
+    uint64_t parent = 0;
+    size_t kept = 0;
+    re_eh_init(&raw);
+    if (!im || !re_eh_collect(im, x->a, &raw))
+        return;
+    for (size_t i = 0; i < RE_VEC_LEN(&raw) && RE_VEC_LEN(v) < RE_EH_MAX_SCOPES; i++) {
+        const re_eh_try_t *t = RE_VEC_PTR(&raw, re_eh_try_t, i);
+        re_eh_scope_t s = {t->begin, t->end};
+        if (t->kind == RE_EH_CLEANUP)
+            continue;
+        if (!RE_VEC_PUSH(v, x->a, s))
+            break;
+        x->st->n_funcs += t->parent != parent ? 1u : 0u;
+        parent = t->parent;
     }
-    if (!w[0] && !w[1] && !w[2] && !w[3])
-        return false; // the terminator the table ends on
-    if ((w[0] & 3u) != 0 || (w[2] & 3u) != 0)
-        return false;
-    begin_rel = w[0] & ~3u;
-    end_rel = w[2] & ~3u;
-    if (end_rel <= begin_rel || end_rel > (u->end - u->begin))
-        return false;
-    s->begin = pe->image_base + u->begin + begin_rel;
-    s->end = pe->image_base + u->begin + end_rel;
-    return true;
-}
-
-// The C++ EH scope table, decoded from the unwind metadata. The header: byte 0
-// carries the version and the three flags, so a handler is declared by a non
-// zero flag nibble; the count of unwind codes is the 16 bit word at +2; a
-// handler rva sits after the code array when a flag is set, and the classic
-// scope table follows it, padded to four. The modern format compresses its
-// tables and is recognised here but not expanded: a function with EH is counted
-// either way, and a scope range is reported only when the classic table's first
-// entry validates, which is what keeps compressed bytes from being read as one.
-static void eh_scan(names_ctx_t *x, const re_pe_t *pe) {
-    for (size_t i = 0; i < RE_VEC_LEN(&pe->unwind) && x->st->n_scopes < RE_EH_MAX_SCOPES; i++) {
-        const re_pe_unwind_t *u = RE_VEC_PTR(&pe->unwind, re_pe_unwind_t, i);
-        uint64_t off = 0;
-        uint32_t flags, ncodes;
-        uint64_t table;
-        re_eh_scope_t probe;
-        if (!re_pe_rva2off(pe, u->unwind, &off) || off + 8 > pe->img.n)
-            continue;
-        flags = (uint32_t)pe->img.p[off] & 0xF8u;
-        ncodes = (uint32_t)pe->img.p[off + 2] | ((uint32_t)pe->img.p[off + 3] << 8);
-        if (!flags || !ncodes || ncodes > 255)
-            continue;
-        x->st->n_funcs++;
-        table = off + 4u + (uint64_t)ncodes * 2u + ((ncodes & 1u) ? 2u : 0u) + 4u;
-        // The first entry is the format test: the classic table starts with a
-        // plain try range inside the function, so an entry that fails that shape
-        // means the compressed form, and the whole table is left alone.
-        if (!eh_entry(pe, u, table, &probe))
-            continue;
-        for (uint32_t k = 0; k < 256 && x->st->n_scopes < RE_EH_MAX_SCOPES; k++) {
-            re_eh_scope_t s;
-            if (!eh_entry(pe, u, table + (uint64_t)k * 16u, &s))
-                break;
-            RE_VEC_PUSH(&x->st->scopes, x->a, s);
-            x->st->n_scopes++;
-        }
+    re_vec_sort(v, cmp_scope, NULL);
+    for (size_t i = 0; i < RE_VEC_LEN(v); i++) {
+        re_eh_scope_t s = RE_VEC_AT(v, re_eh_scope_t, i);
+        const re_eh_scope_t *last = kept ? RE_VEC_PTR(v, re_eh_scope_t, kept - 1u) : NULL;
+        if (!last || last->begin != s.begin || last->end != s.end)
+            *RE_VEC_PTR(v, re_eh_scope_t, kept++) = s;
     }
-    if (RE_VEC_LEN(&x->st->scopes))
-        re_vec_sort(&x->st->scopes, cmp_scope, NULL);
+    re_vec_truncate(v, kept);
+    x->st->n_scopes = kept;
 }
 
 void re_names_stat_init(re_names_stat_t *st, re_arena_t *a) {
@@ -248,5 +212,5 @@ void re_names_apply(const re_pe_t *pe, re_code_t *code, re_fscan_t *scan, const 
     if (RE_VEC_LEN(&x.slots))
         re_vec_sort(&x.slots, cmp_slot, NULL);
     vcall_scan(&x, code, scan);
-    eh_scan(&x, pe);
+    eh_scan(&x, code->image);
 }

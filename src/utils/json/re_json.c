@@ -7,6 +7,7 @@
 #include <stdio.h>
 
 #include "utils/text/re_fmt.h"
+#include "utils/text/re_utf8.h"
 
 static const char *const kHexDigits = "0123456789abcdef";
 
@@ -30,6 +31,17 @@ static void push(re_jw_t *w) {
 static void pop(re_jw_t *w) {
     if (w->depth > 0)
         w->depth--;
+}
+
+static size_t emit_plain(re_jw_t *w, re_str_t v, size_t i) {
+    unsigned char c = (unsigned char)v.p[i];
+    size_t n = c < 0x80 ? 1u : re_utf8_len((const uint8_t *)v.p + i, v.n - i);
+    if (c < 0x20 || !n) {
+        re_strbuf_appendf(&w->buf, "\\u00%c%c", kHexDigits[c >> 4], kHexDigits[c & 0x0f]);
+        return 1u;
+    }
+    re_strbuf_append(&w->buf, v.p + i, n);
+    return n;
 }
 
 static void emit_escaped(re_jw_t *w, re_str_t v) {
@@ -59,11 +71,7 @@ static void emit_escaped(re_jw_t *w, re_str_t v) {
                 re_strbuf_puts(&w->buf, "\\f");
                 break;
             default:
-                if (c < 0x20)
-                    re_strbuf_appendf(&w->buf, "\\u00%c%c", kHexDigits[c >> 4],
-                                      kHexDigits[c & 0x0f]);
-                else
-                    re_strbuf_putc(&w->buf, (char)c);
+                i += emit_plain(w, v, i) - 1u;
                 break;
         }
     }

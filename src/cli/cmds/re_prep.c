@@ -10,6 +10,7 @@
 #include "features/code/re_func.h"
 #include "features/golang/re_gopath.h"
 #include "features/lib/re_sigfile.h"
+#include "features/pdb/re_symname.h"
 #include "features/pe/re_format.h"
 #include "features/pe/re_pe.h"
 #include "features/stub/re_stub.h"
@@ -194,7 +195,7 @@ static size_t name_from_image(re_ctx_t *ctx, re_code_t *code, re_fscan_t *scan) 
 // The lent analysis was named when it was opened, and holds the reader's renames. It
 // recorded the size of the set that did it, also when it came from a database.
 static size_t count_names(const re_analysis_t *an, re_flirt_load_stat_t *stat) {
-    size_t named = an->go_named + an->named;
+    size_t named = an->sym_named + an->named;
     if (stat)
         *stat = an->sigstat;
     for (size_t i = 0; i < RE_VEC_LEN(&an->scan.funcs); i++)
@@ -210,7 +211,8 @@ size_t re_prep_names(re_ctx_t *ctx, const char *path, const char *sigfile, re_co
     size_t named;
     if (ctx->lend && ctx->session && !sigfile && ctx->session->scan.funcs.base == scan->funcs.base)
         return count_names(ctx->session, stat);
-    named = name_from_image(ctx, code, scan);
+    named = re_symname_apply(code->image, path, scan, ctx->arena);
+    named += name_from_image(ctx, code, scan);
     if (stat) {
         stat->before = 0;
         stat->loaded = 0;

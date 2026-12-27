@@ -1,12 +1,13 @@
 // re_score.c - measures the six analysis axes over one analysed file.
 // Module: feature (C11).
 // Owns: the sampling, the counting, and the composite.
-// Depends: re_score.h, re_cfg, re_flow, re_ir, re_disasm. Nothing here re-runs a
+// Depends: re_score.h, re_cfg, re_flow, re_ptrcall, re_ir, re_disasm. Nothing re-runs a
 //           pass: every count comes off structures the analysis already built.
 #include "features/analysis/re_score.h"
 
 #include "features/dec/re_cfg.h"
 #include "features/dec/re_ir.h"
+#include "features/flow/ptr/re_ptrcall.h"
 #include "features/flow/re_flow.h"
 #include "features/meta/re_disasm.h"
 
@@ -71,10 +72,11 @@ static void edge_sample(re_code_t *code, const re_fscan_t *scan, const re_xrefse
 // when the function record it lands on carries a name of any provenance - export,
 // signature, Go table, or a seed's j_ thunk. An unnamed recovered target counts
 // as a call that resolved but did not name, which is the honest middle outcome.
-static void call_stats(const re_xrefset_t *xs, const re_fscan_t *scan, re_score_t *out) {
+static void call_stats(const re_xrefset_t *xs, const re_fscan_t *scan, const re_vec_t *sites,
+                       re_score_t *out) {
     for (size_t i = 0; i < RE_VEC_LEN(&xs->fwd); i++) {
         const re_xref_t *r = RE_VEC_PTR(&xs->fwd, re_xref_t, i);
-        if (r->kind != RE_XR_CALL)
+        if (r->kind != RE_XR_CALL || re_ptrcall_at(sites, r->from))
             continue;
         out->n_calls++;
         if (r->flags & (RE_XRF_IMPORT | RE_XRF_EXPORT)) {
@@ -84,6 +86,39 @@ static void call_stats(const re_xrefset_t *xs, const re_fscan_t *scan, re_score_
         long idx = re_func_index_of(scan, r->to);
         if (idx >= 0 && re_func_at(scan, (size_t)idx)->name.n)
             out->n_calls_named++;
+    }
+}
+
+static int cmp_at(const void *a, const void *b, void *ctx) {
+    uint64_t x = *(const uint64_t *)a;
+    uint64_t y = *(const uint64_t *)b;
+    (void)ctx;
+    return (x > y) - (x < y);
+}
+
+static void indirect_stats(const re_vec_t *sites, const re_vec_t *jtables,
+                           const re_names_stat_t *names, re_arena_t *a, re_score_t *out) {
+    re_vec_t bound;
+    size_t nj = jtables ? RE_VEC_LEN(jtables) : 0;
+    size_t nv = names ? RE_VEC_LEN(&names->vcalls) : 0;
+    uint64_t last = 0;
+    re_vec_init(&bound, sizeof(uint64_t));
+    for (size_t i = 0; i < nj; i++)
+        RE_VEC_PUSH(&bound, a, RE_VEC_PTR(jtables, re_jtable_t, i)->at);
+    for (size_t i = 0; i < nv; i++)
+        RE_VEC_PUSH(&bound, a, RE_VEC_PTR(&names->vcalls, re_vcall_t, i)->at);
+    re_vec_sort(&bound, cmp_at, NULL);
+    out->n_indirect = RE_VEC_LEN(sites);
+    for (size_t i = 0; i < RE_VEC_LEN(sites); i++)
+        out->n_indirect_ok += re_ptrsite_known(RE_VEC_PTR(sites, re_ptrsite_t, i)) ? 1u : 0u;
+    for (size_t i = 0; i < RE_VEC_LEN(&bound); i++) {
+        uint64_t at = RE_VEC_AT(&bound, uint64_t, i);
+        const re_ptrsite_t *s = re_ptrcall_at(sites, at);
+        if (i && at == last)
+            continue;
+        last = at;
+        out->n_indirect += s ? 0u : 1u;
+        out->n_indirect_ok += s && re_ptrsite_known(s) ? 0u : 1u;
     }
 }
 
@@ -164,6 +199,8 @@ double re_score_composite(const re_score_t *s) {
 void re_score_run(const re_pe_t *pe, re_code_t *code, const re_fscan_t *scan,
                   const re_xrefset_t *xs, const re_vec_t *jtables, const re_names_stat_t *names,
                   re_arena_t *a, re_score_t *out) {
+    re_ptrcall_t ptr;
+    re_vec_t sites;
     if (out)
         memset(out, 0, sizeof(*out));
     if (!pe || !code || !scan || !xs || !out)
@@ -172,17 +209,10 @@ void re_score_run(const re_pe_t *pe, re_code_t *code, const re_fscan_t *scan,
     out->n_pdata = pdata_funcs(pe);
     out->n_pdata_hit = pdata_hits(pe, scan);
     edge_sample(code, scan, xs, jtables, a, out);
-    call_stats(xs, scan, out);
+    re_ptrcall_init(&ptr, code, scan, xs, jtables, a);
+    re_ptrcall_image(&ptr, &sites);
+    call_stats(xs, scan, &sites, out);
     lower_sample(code, scan, a, out);
-    // Each recovered jump table is one indirect dispatch that stopped being
-    // unresolved, and each devirtualised call is one indirect transfer that
-    // stopped being unknown, so the three together are the recovery axis:
-    // resolved over every indirect transfer the image had.
-    out->n_indirect = xs->n_indirect + RE_VEC_LEN(jtables);
-    out->n_indirect_ok = RE_VEC_LEN(jtables);
-    if (names && RE_VEC_LEN(&names->vcalls)) {
-        out->n_indirect += RE_VEC_LEN(&names->vcalls);
-        out->n_indirect_ok += RE_VEC_LEN(&names->vcalls);
-    }
+    indirect_stats(&sites, jtables, names, a, out);
     out->score = re_score_composite(out);
 }

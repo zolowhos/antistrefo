@@ -86,7 +86,7 @@ static void fill_names(const re_analysis_t *an, uint64_t *v) {
     v[RE_DBV_GO_NNAMED] = an->go.n_named;
     v[RE_DBV_GO_TEXT] = an->go.text_start;
     v[RE_DBV_GO_TRUNC] = an->go.truncated ? 1u : 0u;
-    v[RE_DBV_GO_NAMED] = an->go_named;
+    v[RE_DBV_SYM_NAMED] = an->sym_named;
     v[RE_DBV_SIG_BEFORE] = an->sigstat.before;
     v[RE_DBV_SIG_LOADED] = an->sigstat.loaded;
     v[RE_DBV_SIG_REJECTED] = an->sigstat.rejected;
@@ -105,7 +105,7 @@ static void apply_names(const uint64_t *v, re_analysis_t *an) {
     an->go.n_named = (size_t)v[RE_DBV_GO_NNAMED];
     an->go.text_start = v[RE_DBV_GO_TEXT];
     an->go.truncated = v[RE_DBV_GO_TRUNC] != 0;
-    an->go_named = (size_t)v[RE_DBV_GO_NAMED];
+    an->sym_named = (size_t)v[RE_DBV_SYM_NAMED];
     an->sigstat.before = (size_t)v[RE_DBV_SIG_BEFORE];
     an->sigstat.loaded = (size_t)v[RE_DBV_SIG_LOADED];
     an->sigstat.rejected = (size_t)v[RE_DBV_SIG_REJECTED];

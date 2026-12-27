@@ -11,6 +11,7 @@
 #include "features/code/re_seeds.h"
 #include "features/data/re_vtable.h"
 #include "features/golang/re_go_wire.h"
+#include "features/pdb/re_symname.h"
 #include "features/pe/re_format.h"
 #include "features/stub/re_stub.h"
 #include "utils/sys/re_err.h"
@@ -105,6 +106,22 @@ size_t re_symbols_apply(re_fscan_t *scan, const re_vec_t *syms) {
     return named;
 }
 
+static bool open_go(re_analysis_t *an, re_arena_t *a, uint64_t *hi) {
+    re_go_t opened;
+    uint64_t lo = 0;
+    uint64_t entry = an->image.entry_va;
+    re_code_window(&an->code, &lo, hi);
+    if (!entry && an->has_pe)
+        entry = an->pe.image_base + an->pe.entry_rva;
+    if (an->image.kind != RE_IMAGE_NONE &&
+        re_go_wire_open(&an->image, lo, *hi, entry, a, &opened)) {
+        an->gosyms = opened.syms;
+        an->go = opened.info;
+        return true;
+    }
+    return re_gopath_scan(an->file.whole, lo, *hi, entry, a, &an->gosyms, &an->go);
+}
+
 // The image's own function table, when it has one. A Go binary states the name of every
 // function it contains, which is a stronger claim than any pattern and can disagree with
 // neither the image nor the walk, so it is applied before the signature pass and the
@@ -112,10 +129,10 @@ size_t re_symbols_apply(re_fscan_t *scan, const re_vec_t *syms) {
 // relative to the start of the code and must contain the entry point, so the window and
 // the entry come from the format layer and the walk rather than from a guess.
 static void run_symbols(re_analysis_t *an, re_arena_t *a, re_pass_stat_t *st) {
-    uint64_t lo = 0;
     uint64_t hi = 0;
+    size_t go_named;
     re_vec_init(&an->gosyms, sizeof(re_gosym_t));
-    an->go_named = 0;
+    an->sym_named = 0;
     memset(&an->go, 0, sizeof(an->go));
     if (!an->has_pe && an->image.kind != RE_IMAGE_ELF64) {
         st->skip = RE_PASS_SKIP_UNSUPPORTED;
@@ -125,32 +142,26 @@ static void run_symbols(re_analysis_t *an, re_arena_t *a, re_pass_stat_t *st) {
         st->skip = RE_PASS_SKIP_NO_DECODER;
         return;
     }
-    re_code_window(&an->code, &lo, &hi);
-    {
-        re_go_t opened;
-        uint64_t entry = an->image.entry_va;
-        bool got = false;
-        if (!entry && an->has_pe)
-            entry = an->pe.image_base + an->pe.entry_rva;
-        if (an->image.kind != RE_IMAGE_NONE)
-            got = re_go_wire_open(&an->image, lo, hi, entry, a, &opened);
-        if (got) {
-            an->gosyms = opened.syms;
-            an->go = opened.info;
-        } else if (!re_gopath_scan(an->file.whole, lo, hi, entry, a, &an->gosyms, &an->go)) {
-            st->skip = RE_PASS_SKIP_EMPTY;
-            return;
+    an->sym_named = re_symname_apply(&an->image, an->path.p, &an->scan, a);
+    st->count = an->sym_named;
+    if (!open_go(an, a, &hi)) {
+        st->skip = RE_PASS_SKIP_EMPTY;
+        if (an->sym_named) {
+            st->skip = RE_PASS_RAISED_NONE;
+            finished(st);
         }
+        return;
     }
     re_go_seed(&an->scan, &an->gosyms, hi, a);
-    an->go_named = re_symbols_apply(&an->scan, &an->gosyms);
-    st->count = an->go_named;
+    go_named = re_symbols_apply(&an->scan, &an->gosyms);
+    an->sym_named += go_named;
+    st->count = an->sym_named;
     finished(st);
     // The table usually lists more functions than the walk recovered, because a Go
     // binary reaches far more of its own code than a call graph from the entry point
     // shows. Saying so is the honest report: the names that were applied are real, and
     // the pass did not cover the whole table.
-    st->partial = an->go.n_named > an->go_named;
+    st->partial = an->go.n_named > go_named;
 }
 
 static void run_xrefs(re_analysis_t *an, re_arena_t *a, re_pass_stat_t *st) {

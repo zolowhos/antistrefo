@@ -104,7 +104,7 @@ def build_dbi(sym_bytes):
     hdr = bytearray(64)
     struct.pack_into("<iI", hdr, 0, -1, 19990903)
     struct.pack_into("<I", hdr, 8, 1)
-    struct.pack_into("<HHHHHH", hdr, 12, 5, 0, 7, 0, 0xFFFF, 0)
+    struct.pack_into("<HHHHHH", hdr, 12, 5, 0, 7, 0, 8, 0)
     struct.pack_into("<ii", hdr, 24, len(mod), len(contrib))
     struct.pack_into("<H", hdr, 58, 0x8664)
     return bytes(hdr) + mod + contrib
@@ -137,14 +137,14 @@ def main():
         raise SystemExit("MSF magic is not 32 bytes")
     types, nrec = build_types()
     pub, gdata, module = build_syms()
-    pubs = bytearray(28)
-    struct.pack_into("<I", pubs, 0, len(pub))
-    pubs = bytes(pubs) + pub
-    info = struct.pack("<III", 20000404, 0x12345678, 1) + GUID
+    gsi = struct.pack("<IIII", 0xFFFFFFFF, 0xEFFE0000 + 19990810, 0, 0)
+    pubs = struct.pack("<IIIIIII", len(gsi), 0, 0, 0, 0, 0, 0) + gsi
+    records = pub + gdata
+    info = struct.pack("<III", 20000404, 0x12345678, 3) + GUID
     tpi = tpi_header(nrec, len(types)) + types
     ipi = tpi_header(0, 0)
     dbi = build_dbi(len(module))
-    blobs = [b"", info, tpi, dbi, ipi, gdata, module, pubs]
+    blobs = [b"", info, tpi, dbi, ipi, gsi, module, pubs, records]
     owned, page_count = stream_pages(blobs)
     direc = directory(blobs, owned)
     file = bytearray(page_count * PAGE)

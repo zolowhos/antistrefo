@@ -32,8 +32,7 @@ static unsigned last_rax_def(const dx_fn_t *x, uint32_t b, uint8_t *w) {
                 *w = call_width(&pr, NULL);
                 return pr.ret == 'v' ? 8u : DX_RV_CALL; // a void import leaves rax undefined
             }
-            const dx_sum_t *sm =
-                op->op == RE_OP_CALL ? dx_summary(x, (uint64_t)op->const_val) : NULL;
+            const dx_sum_t *sm = dx_callee_sum(x, op);
             if (sm) {
                 *w = call_width(NULL, sm);
                 return sm->has_ret ? DX_RV_CALL : 8u;
@@ -321,7 +320,7 @@ static void saves(dx_fn_t *x) {
 
 static bool call_takes_param(const dx_fn_t *x, const re_ir_op_t *op, uint32_t gi, unsigned p) {
     re_dc_proto_t pr;
-    const dx_sum_t *sm = op->op == RE_OP_CALL ? dx_summary(x, (uint64_t)op->const_val) : NULL;
+    const dx_sum_t *sm = dx_callee_sum(x, op);
     if (!dx_proto_at(x, op->addr, &pr) && !sm)
         return false;
     return p < x->call_nargs[gi];

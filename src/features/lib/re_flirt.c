@@ -438,7 +438,7 @@ size_t re_flirt_builtin(re_arena_t *a, uint16_t machine, re_vec_t *out) {
 
 // Raised when the walk or the naming finds something else in the same file with the same
 // signatures, so that a saved analysis made before the change is made again.
-#define RE_ANALYSIS_REV 6u
+#define RE_ANALYSIS_REV 9u
 
 uint32_t re_flirt_builtin_id(void) {
     uint32_t id = re_flirt_shipped_id ^ (RE_ANALYSIS_REV * 0x9E3779B1u);

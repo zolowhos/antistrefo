@@ -16,6 +16,7 @@ import coff
 
 MSVC = r"C:\Program Files\Microsoft Visual Studio\*\*\VC\Tools\MSVC\*\lib"
 SDK = r"C:\Program Files (x86)\Windows Kits\10\Lib\*\ucrt"
+WDK = r"C:\Program Files (x86)\Windows Kits\10\Lib"
 MSYS = r"C:\msys64"
 ENVS = {"x64": ("ucrt64", "mingw64"), "x86": ("mingw32",)}
 MACHINE = {0x8664: "x64", 0x14C: "x86"}
@@ -53,8 +54,9 @@ def functions(path: str) -> list[coff.Func]:
 
 
 def find(files: tuple[str, ...], arch: str, work: str) -> list[str]:
-    """Every installed copy: vc:<lib>, sdk:<lib> or gcc:<file> under an MSYS2 prefix. A
-    toolset unpacked under <work>/vc/<any name>/lib is read like an installed one."""
+    """Every installed copy: vc:<lib>, sdk:<lib>, km:<lib> and kmdf:<lib> of the WDK, or
+    gcc:<file> under an MSYS2 prefix. A toolset unpacked under <work>/vc/<any name>/lib is
+    read like an installed one."""
     out = []
     for spec in files:
         kind, _, name = spec.partition(":")
@@ -62,6 +64,10 @@ def find(files: tuple[str, ...], arch: str, work: str) -> list[str]:
             pats = [rf"{root}\{arch}\{name}.lib" for root in (MSVC, rf"{work}\vc\*\lib")]
         elif kind == "sdk":
             pats = [rf"{SDK}\{arch}\{name}.lib"]
+        elif kind == "km":
+            pats = [rf"{WDK}\*\km\{arch}\{name}.lib"]
+        elif kind == "kmdf":
+            pats = [rf"{WDK}\wdf\kmdf\{arch}\*\{name}.lib"]
         else:
             pats = [rf"{MSYS}\{e}\lib\{name}" for e in ENVS[arch]]
         for pat in pats:

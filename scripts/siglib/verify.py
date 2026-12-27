@@ -26,9 +26,11 @@ import sys
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 
+import archive
 import build
 import coff
 import harvest
+import kernel
 import libs
 
 TABLE = build.TABLE
@@ -160,15 +162,44 @@ def check(exe: str, work: str, path: str, env: dict[str, str]):
     objs = sorted(glob.glob(path + "/*.obj"))
     gcc = cfg.split("-")[1].startswith("g")
     truth = link_gcc(objs, out, arch) if gcc else link_msvc(objs, out, arch, env)
+    return lib, cfg, *mark(exe, out, arch, truth, TABLE[lib.split("@")[0]].own)
+
+
+def unpack(path: str, folder: str) -> tuple[list[str], set[str]]:
+    os.makedirs(folder, exist_ok=True)
+    objs, names = [], set()
+    for i, (_, body) in enumerate(archive.members(path)):
+        if len(body) <= 20 or coff.machine(body) not in archive.MACHINE:
+            continue
+        found = {f.symbol for f in coff.functions(body)}
+        if found:
+            objs.append(f"{folder}/{i}.obj")
+            names |= found
+            with open(objs[-1], "wb") as fh:
+                fh.write(body)
+    return objs, names
+
+
+def whole(exe: str, work: str, job: tuple[str, str], env: dict[str, str]):
+    module, path = job
+    place = os.path.normpath(path).split(os.sep)
+    version = place[-2] if module == "wdf" else place[-4]
+    out = f"{work}/img/{module}-{version}-{place[-1][:-4]}.dll"
+    objs, names = unpack(path, out + ".objs")
+    truth = link_msvc(["/NODEFAULTLIB", *objs], out, "x64", env)
+    truth = {va: syms for va, syms in truth.items() if syms & names}
+    return module, version, *mark(exe, out, "x64", truth, kernel.WDK[module].own)
+
+
+def mark(exe: str, out: str, arch: str, truth: dict[int, set[str]], own: str):
     if not truth or not os.path.isfile(out):
-        return lib, cfg, None, [], set()
+        return None, [], set()
     human = coff.readable(set().union(*truth.values()), arch == "x86", FILT)
     truth = {va: {harvest.tidy(human[s]) for s in syms} for va, syms in truth.items()}
     answer = named(exe, out)
     if not answer:
-        return lib, cfg, None, [], set()
+        return None, [], set()
     names, found = answer
-    own = TABLE[lib.split("@")[0]].own
     tally, wrong, bad = Counter(), [], {}
     for va, syms in truth.items():
         if any(re.fullmatch(own, s) for s in syms):
@@ -179,7 +210,7 @@ def check(exe: str, work: str, path: str, env: dict[str, str]):
         if name in SIGS and name not in truth.get(va, ()):
             bad[va] = name
             wrong.append((name, " / ".join(sorted(truth.get(va, {f"nothing at {va:x}"})))))
-    return lib, cfg, tally, wrong, culprits(out, bad)
+    return tally, wrong, culprits(out, bad)
 
 
 def clean(exe: str, files: list[str]) -> set[str]:
@@ -212,6 +243,7 @@ def main() -> int:
     ap.add_argument("--final", action="store_true", help="the settings nothing was tuned on")
     ap.add_argument("--drop", default="", help="append the patterns that were wrong to a file")
     ap.add_argument("--only", default="")
+    ap.add_argument("--wdk", action="store_true", help="the WDK's libraries, each linked whole")
     ap.add_argument("--clean", nargs="*", default=[])
     ap.add_argument("--sigs", default="", help="a file to load over the built in set")
     args = ap.parse_args()
@@ -223,6 +255,8 @@ def main() -> int:
     for f in files:
         with open(f, encoding="ascii") as fh:
             for name, module, pat in (ln.split(" : ") for ln in fh if ln[0] != "#"):
+                if args.clean and module == "kcrt":
+                    continue
                 SIGS[name] = module
                 PATS.setdefault(name, []).append(pat.strip())
     if args.sigs:
@@ -235,10 +269,15 @@ def main() -> int:
     dirs = [d for d in dirs if not only or d.split("/")[-2].split("@")[0] in only]
     dirs = [d for d in dirs if d.split("/")[-2] in TABLE[
         d.split("/")[-2].split("@")[0]].variants(d.split("/")[-2].split("@")[0])]
+    work_on, jobs = check, dirs
+    if args.wdk:
+        os.makedirs(work + "/img", exist_ok=True)
+        work_on, jobs = whole, [(m, p) for m, lib in kernel.WDK.items()
+                                for p in archive.find(lib.files, "x64", work)]
     env = build.msvc_env()
     total, wrongs, drop = defaultdict(Counter), Counter(), set()
     with ThreadPoolExecutor(8) as pool:
-        for lib, cfg, tally, wrong, bad in pool.map(lambda d: check(exe, work, d, env), dirs):
+        for lib, cfg, tally, wrong, bad in pool.map(lambda d: work_on(exe, work, d, env), jobs):
             if tally is None:
                 print(f"{lib} {cfg}: no image to read")
                 continue

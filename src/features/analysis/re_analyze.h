@@ -112,7 +112,7 @@ typedef struct re_analysis_s {
     re_vec_t tables;  // re_algo_hit_t, known constant tables by address, set on opening
     re_vec_t gosyms;  // re_gosym_t, what the Go function table named
     re_goinfo_t go;   // the table's own shape, zeroed when there is none
-    size_t go_named;  // functions a Go symbol table named
+    size_t sym_named; // functions the image's own tables or its PDB named
     re_vec_t sigs;    // re_sig_t, what the signature pass loaded
     re_sigdb_t sigdb; // the same set, indexed by first byte
     re_flirt_load_stat_t sigstat;

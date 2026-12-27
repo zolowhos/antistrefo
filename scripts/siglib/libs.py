@@ -81,6 +81,7 @@ class Lib:
     cfgs: tuple[str, ...] = tuple(MSVC)
     cfgs86: tuple[str, ...] = ()  # the same ones when empty
     gcfgs: tuple[str, ...] = tuple(GCC)
+    kernel: bool = False
 
     def settings(self, arch: str) -> tuple[str, ...]:
         return self.cfgs86 if arch == "x86" and self.cfgs86 else self.cfgs
@@ -202,6 +203,7 @@ class Archive:
 
     files: tuple[str, ...]  # see archive.find
     own: str = r".*"
+    whole: int = 0
 
 
 # The C++ templates, which no library file holds: each program compiles its own copies.

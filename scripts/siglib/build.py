@@ -26,6 +26,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import coff
 import cryptolibs
+import kernel
 import libs
 
 VCVARS = r"C:\Program Files\Microsoft Visual Studio\*\*\VC\Auxiliary\Build\vcvars64.bat"
@@ -33,7 +34,8 @@ GCC_DIRS = {"x64": (r"C:\msys64\ucrt64\bin", r"C:\msys64\mingw64\bin"),
             "x86": (r"C:\msys64\mingw32\bin",)}
 
 
-TABLE = {**libs.HOOKS, **libs.COMMON, **cryptolibs.CODECS, **libs.TEMPLATES}
+TABLE = {**libs.HOOKS, **libs.COMMON, **cryptolibs.CODECS, **libs.TEMPLATES,
+         **kernel.DRIVERS}
 
 
 def msvc_env() -> dict[str, str]:
@@ -177,12 +179,14 @@ def plan(work: str, only: set[str]):
             continue
         for name, lib in variants(work, base, row):
             sets = []
+            made, unseen = ((kernel.MSVC, kernel.UNSEEN) if lib.kernel else
+                            (libs.MSVC, {**libs.HELD_OUT, **libs.FINAL}))
             if cl:
                 for arch in ("x64", "x86"):
                     tool = cl if arch == "x64" else re.sub(r"x64(?=\\cl\.exe$)", "x86", cl)
-                    picked = {k: v for k, v in libs.MSVC.items() if k in lib.settings(arch)}
+                    picked = {k: v for k, v in made.items() if k in lib.settings(arch)}
                     sets += [(arch, k, v, tool, env)
-                             for k, v in {**picked, **libs.HELD_OUT, **libs.FINAL}.items()]
+                             for k, v in {**picked, **unseen}.items()]
             for arch, (tool, genv) in gcc.items():
                 if not tool or not lib.gcc:
                     continue
@@ -193,8 +197,8 @@ def plan(work: str, only: set[str]):
                     sets.append((arch, k, v, tool, genv))
             for arch, cfg, flags, tool, e in sets:
                 out = f"{work}/{'il' if cfg == 'GL' else 'obj'}/{name}/{arch}-{cfg}"
-                os.makedirs(out, exist_ok=True)
                 for src in sources(work, name, lib, arch):
+                    os.makedirs(out, exist_ok=True)
                     tail = src.split("/src/", 1)[1].split("/", 1)[1].replace("/", "_")
                     obj = f"{out}/{tail}.obj"
                     if not os.path.isfile(obj):

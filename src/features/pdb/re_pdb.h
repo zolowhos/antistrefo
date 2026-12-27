@@ -84,9 +84,11 @@ typedef struct {
     re_pdb_status_t status;
     uint8_t guid[16];
     uint32_t age;
+    uint32_t dbi_age;
     uint16_t machine;
-    uint16_t pub_stream;
-    uint16_t glob_stream;
+    uint16_t rec_stream;
+    bool moved;
+    bool names_only;
     re_vec_t publics;
     re_vec_t procs;
     re_vec_t locals;
@@ -103,6 +105,7 @@ typedef struct {
     const re_config_t *cfg;
     bool force;
     bool interactive;
+    bool names_only;
 } re_pdb_where_t;
 
 void re_pdb_init(re_pdb_t *p);
@@ -114,7 +117,12 @@ const char *re_pdb_status_name(re_pdb_status_t status);
 re_err_code_t re_pdb_read(re_span_t bytes, const uint8_t *expect_guid, uint32_t expect_age,
                           bool check_id, bool force, re_image_t *im, re_arena_t *a, re_pdb_t *out);
 
-// --pdb, then the RSDS path, then <binary>.pdb, then pdb.search_paths.
+re_err_code_t re_pdb_read_names(re_span_t bytes, const uint8_t *expect_guid, uint32_t expect_age,
+                                bool check_id, bool force, re_image_t *im, re_arena_t *a,
+                                re_pdb_t *out);
+
+// explicit_path, then the RSDS path, then beside the binary, then pdb.search_paths and the
+// local symbol stores. A path the image states is opened only when it is on this machine.
 // interactive with pdb.ask yields RE_PDB_ASK. This function never prompts.
 re_err_code_t re_pdb_load(const re_pdb_where_t *where, re_image_t *im, re_arena_t *a,
                           re_pdb_t *out);

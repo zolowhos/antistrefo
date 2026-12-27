@@ -1,6 +1,6 @@
 // re_dbi.c - walk the DBI header, module list, and section contributions.
 // Module: feature (C11).
-// Owns: stream indexes for publics and globals, plus one record per module.
+// Owns: the symbol record stream index, plus one record per module.
 // Depends: re_dbi.h. A module name that does not fit ends the walk.
 #include "features/pdb/dbi/re_dbi.h"
 
@@ -95,25 +95,45 @@ static uint32_t clamp_span(uint32_t stream_size, uint32_t off, uint32_t want) {
     return want;
 }
 
+static bool is_moved(const re_msf_t *m, const re_msf_stream_t *s) {
+    static const uint32_t kSizes[] = {24u, 28u, 32u, 36u, 40u, 52u};
+    uint64_t at = 64u;
+    uint32_t dbg = 0;
+    uint16_t to = 0xFFFFu;
+    uint16_t from = 0xFFFFu;
+    for (size_t i = 0; i < sizeof(kSizes) / sizeof(kSizes[0]); i++) {
+        uint32_t n = 0;
+        if (!re_msf_u32(m, s, kSizes[i], &n))
+            return false;
+        at += n;
+    }
+    if (!re_msf_u32(m, s, 48, &dbg) || dbg < 10u || at + 10u > s->size)
+        return false;
+    if (!re_msf_u16(m, s, (uint32_t)at + 6u, &to) || !re_msf_u16(m, s, (uint32_t)at + 8u, &from))
+        return false;
+    return to != 0xFFFFu || from != 0xFFFFu;
+}
+
 bool re_dbi_read(const re_msf_t *m, const re_msf_stream_t *s, re_arena_t *a, re_pdb_t *out) {
-    uint16_t glob = 0;
-    uint16_t pub = 0;
+    uint16_t records = 0;
     uint16_t machine = 0;
     uint32_t mod_size = 0;
     uint32_t sc_size = 0;
     if (!s || s->size < 64u)
         return true;
-    if (!re_msf_u16(m, s, 12, &glob) || !re_msf_u16(m, s, 16, &pub))
+    if (!re_msf_u16(m, s, 20, &records))
         return true;
     if (!re_msf_u32(m, s, 24, &mod_size) || !re_msf_u32(m, s, 28, &sc_size))
         return true;
     if (!re_msf_u16(m, s, 58, &machine))
         return true;
-    out->glob_stream = glob;
-    out->pub_stream = pub;
+    out->rec_stream = records;
     out->machine = machine;
+    out->moved = is_moved(m, s);
     mod_size = clamp_span(s->size, 64u, mod_size);
     read_mods(m, s, 64u, mod_size, a, out);
+    if (out->names_only)
+        return true;
     sc_size = clamp_span(s->size, 64u + mod_size, sc_size);
     read_contribs(m, s, 64u + mod_size, sc_size, a, out);
     return true;

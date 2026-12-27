@@ -361,6 +361,9 @@ static void test_json(void) {
     re_jw_kstr(&w, "raw", re_strn("\\\0D\0e", 5));
     re_jw_obj_end(&w);
     RE_CHECK(strcmp(w.buf.p, "{\"raw\":\"\\\\\\u0000D\\u0000e\"}") == 0);
+    re_jw_init(&w, &a);
+    re_jw_str(&w, re_str("H\x89t\xC3\xA9\xF0\x9F\x98\x80\xC3"));
+    RE_CHECK(strcmp(w.buf.p, "\"H\\u0089t\xC3\xA9\xF0\x9F\x98\x80\\u00c3\"") == 0);
     for (size_t i = 0; i < w.buf.len; i++)
         RE_CHECK(w.buf.p[i] != '\0' || i == w.buf.len);
     // Long output forces several reallocations, which is where a length bug shows.
@@ -413,7 +416,21 @@ static void check_demangle(void) {
         {"?foo@@YAXXZ", "foo()"},
         {"?f@@YAXH@Z", "f(int)"},
         {"?bar@@YAXPEBD@Z", "bar(char const *)"},
-        {"?g@@YAXPEAVfoo@@@Z", "g(foo const *)"},
+        {"?g@@YAXPEAVfoo@@@Z", "g(foo *)"},
+        {"?g@@YAXPEBVfoo@@@Z", "g(foo const *)"},
+        {"?g@@YAXAEAVfoo@@AEBV1@@Z", "g(foo &, foo const &)"},
+        {"?g@@YAXPEBQEBD@Z", "g(char const * const *)"},
+        {"?g@@YAX_J_K_N@Z", "g(__int64, unsigned __int64, bool)"},
+        {"?g@@YAXPEAUa@b@@0H@Z", "g(b::a *, b::a *, int)"},
+        {"?g@@YAXPEBDZZ", "g(char const *, ...)"},
+        {"?g@@YGXPAH@Z", "g(int *) __stdcall"},
+        {"?size@box@@QEBA_KXZ", "box::size() const"},
+        {"?Init@?$HashTable@_N@@QEAA_NXZ", "HashTable<bool>::Init()"},
+        {"??0?$box@PEAX@ns@@QEAA@XZ", "ns::box<void *>::box<void *>()"},
+        {"??1box@ns@@QEAA@XZ", "ns::box::~box()"},
+        {"??8@YA_NAEBUid@@0@Z", "operator==(id const &, id const &)"},
+        {"??$cut@$0A@$04$0?0@@YAXXZ", "cut<0, 5, -1>()"},
+        {"?g@?A0x12ab34cd@@YAXXZ", "`anonymous namespace'::g()"},
     };
     for (size_t i = 0; i < sizeof(kCases) / sizeof(kCases[0]); i++) {
         re_arena_t a;
@@ -425,6 +442,36 @@ static void check_demangle(void) {
         RE_CHECK(re_str_eq_cstr(out, kCases[i].want));
         re_arena_free(&a);
     }
+}
+
+static void check_demangle_refused(void) {
+    static const char *const kBad[] = {
+        "?",
+        "?f",
+        "?f@@",
+        "?f@@YAX",
+        "?f@@YAXH",
+        "?f@@YAXXZZ",
+        "?f@@YAX5@Z",
+        "?f@9@YAXXZ",
+        "?f@@YAXP6AXXZ@Z",
+        "?f@@YAXV?$a@H@Z",
+        "?value@@3HA",
+        "??_7box@@6B@",
+        "?f@?1??g@@YAXXZ@YAXXZ",
+        "??0@QEAA@XZ",
+    };
+    re_arena_t a;
+    re_str_t out;
+    re_arena_init(&a, 4096);
+    for (size_t i = 0; i < sizeof(kBad) / sizeof(kBad[0]); i++)
+        RE_CHECK(!re_demangle_msvc(&a, kBad[i], strlen(kBad[i]), &out));
+    RE_CHECK(re_demangle_msvc_name(&a, "?f@ns@@YAXP6AXXZ@Z", 18, &out));
+    RE_CHECK_EQ_STR(out.p, "ns::f");
+    RE_CHECK(!re_demangle_msvc_name(&a, "?f@ns@@YAXP6AXXZ@", 17, &out));
+    RE_CHECK(!re_demangle_msvc_name(&a, "?value@@3HA", 11, &out));
+    RE_CHECK(!re_demangle_msvc_name(&a, "plain", 5, &out));
+    re_arena_free(&a);
 }
 
 int main(void) {
@@ -443,6 +490,7 @@ int main(void) {
     test_json();
     test_str_split_join();
     check_demangle();
+    check_demangle_refused();
     re_test_features();
     return re_test_report("all");
 }

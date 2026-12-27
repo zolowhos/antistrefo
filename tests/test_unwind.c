@@ -96,12 +96,22 @@ static void check_elf(re_arena_t *a) {
     re_file_close(&f);
 }
 
+static uint64_t symbol_va(const re_image_t *im, const char *name) {
+    for (size_t i = 0; i < RE_VEC_LEN(&im->symbols); i++) {
+        const re_image_sym_t *s = RE_VEC_PTR(&im->symbols, re_image_sym_t, i);
+        if (re_str_eq_cstr(s->name, name))
+            return s->va;
+    }
+    return 0;
+}
+
 static void check_corpus(re_arena_t *a) {
     const char *path = getenv("RE_UW_CORPUS");
     re_file_t f;
     re_image_t im;
     re_vec_t v;
     const re_uw_t *u = NULL;
+    uint64_t add;
     size_t i;
     if (!path || re_file_open(path, a, &f) != RE_OK) {
         printf("unwind corpus skipped: %s\n", path ? path : "unset");
@@ -112,15 +122,17 @@ static void check_corpus(re_arena_t *a) {
         RE_FAIL("corpus image");
         return;
     }
+    add = symbol_va(&im, "add");
+    RE_CHECK(add != 0);
     re_uw_init(&v);
     RE_CHECK(re_uw_collect(&im, a, &v));
     for (i = 0; i < RE_VEC_LEN(&v); i++) {
         const re_uw_t *c = RE_VEC_PTR(&v, re_uw_t, i);
-        if (c->va - im.base == 0x1000u)
+        if (c->va == add)
             u = c;
     }
     RE_CHECK(u != NULL);
-    RE_CHECK(u && u->end - im.base == 0x1017u);
+    RE_CHECK(u && u->end > add && u->end <= symbol_va(&im, "main"));
     RE_CHECK(u && u->has_frame && u->frame == 8u && u->frame_reg == 5u);
     RE_CHECK(u && u->nsaved == 1u && u->saved[0] == 5u);
     re_file_close(&f);

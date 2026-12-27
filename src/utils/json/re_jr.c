@@ -7,6 +7,7 @@
 
 #include "utils/mem/re_arena.h"
 #include "utils/text/re_strbuf.h"
+#include "utils/text/re_utf8.h"
 
 #include <string.h>
 
@@ -339,10 +340,15 @@ void re_jr_escape(re_strbuf_t *out, re_str_t s) {
             re_strbuf_puts(out, "\\t");
         } else if (c == '\r') {
             re_strbuf_puts(out, "\\r");
-        } else if ((unsigned char)c < 0x20) {
-            re_strbuf_appendf(out, "\\u%04x", (unsigned)(unsigned char)c);
         } else {
-            re_strbuf_putc(out, c);
+            size_t n =
+                (unsigned char)c < 0x80 ? 1u : re_utf8_len((const uint8_t *)s.p + i, s.n - i);
+            if ((unsigned char)c < 0x20 || !n) {
+                re_strbuf_appendf(out, "\\u%04x", (unsigned)(unsigned char)c);
+                continue;
+            }
+            re_strbuf_append(out, s.p + i, n);
+            i += n - 1u;
         }
     }
     re_strbuf_putc(out, '"');

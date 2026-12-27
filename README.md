@@ -42,7 +42,9 @@ Functions from **known libraries get their names back**. Signatures are built in
 - OpenSSL, mbedTLS, libsodium, Crypto++, GMP, BLAKE3, tiny-AES-c and crypto-algorithms,
 - zlib, zstd, xz, 7-Zip's LZMA code, Brotli, LZ4, Snappy, bzip2, miniz, libdeflate, xxHash,
   MurmurHash and CityHash,
-- Zydis, asmjit, Dear ImGui and Lua.
+- Zydis, asmjit, Dear ImGui and Lua,
+- the Windows Driver Kit's static libraries, the KMDF startup code, and the kernel mode builds
+  of Blackbone's driver, HookLib and Zydis.
 
 System call wrappers, import stubs, thunks and the pieces of an exception handler are named
 from their own shape, and `algos` tells which ciphers, hashes and compression formats a file

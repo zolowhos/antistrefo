@@ -5,12 +5,14 @@
 //           pass runs on exactly the image the other suites describe.
 #include "re_test.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 #include "features/flow/re_names.h"
 #include "features/meta/re_disasm.h"
 #include "features/pe/re_pe.h"
 #include "utils/mem/re_arena.h"
+#include "utils/sys/re_path.h"
 
 #include "re_pe_fixture.h"
 
@@ -159,11 +161,46 @@ static void check_null_args(void) {
     re_arena_free(&a);
 }
 
+static void check_scope(const char *file, uint32_t begin, uint32_t end) {
+    const char *dir = getenv("RE_FIXTURES");
+    re_arena_t a;
+    re_file_t f;
+    re_image_t im;
+    re_code_t code;
+    re_fscan_t scan;
+    re_names_stat_t nm;
+    unsigned hits = 0;
+    re_arena_init(&a, 1 << 20);
+    if (!dir || re_file_open(re_path_join(&a, dir, file), &a, &f) != RE_OK) {
+        RE_FAIL("fixture missing");
+        re_arena_free(&a);
+        return;
+    }
+    RE_CHECK(re_image_open(f.whole, &a, &im) == RE_OK);
+    RE_CHECK(re_code_from_image(&code, f.whole, &im, re_disasm_find("x86-64"), &a));
+    re_fscan_init(&scan);
+    re_names_apply(re_code_pe(&code), &code, &scan, NULL, &a, &nm);
+    RE_CHECK_EQ_U(nm.n_scopes, RE_VEC_LEN(&nm.scopes));
+    RE_CHECK(nm.n_funcs > 0 && nm.n_funcs <= nm.n_scopes);
+    for (size_t i = 0; i < RE_VEC_LEN(&nm.scopes); i++) {
+        const re_eh_scope_t *s = RE_VEC_PTR(&nm.scopes, re_eh_scope_t, i);
+        const re_eh_scope_t *b = i ? RE_VEC_PTR(&nm.scopes, re_eh_scope_t, i - 1u) : NULL;
+        hits += s->begin == im.base + begin && s->end == im.base + end;
+        RE_CHECK(!b || b->begin < s->begin || (b->begin == s->begin && b->end < s->end));
+    }
+    RE_CHECK_EQ_U(hits, 1);
+    re_file_close(&f);
+    re_arena_free(&a);
+}
+
 int main(void) {
     check_slot_naming();
     check_slot_names_differ();
     check_unwalked_slot_skipped();
     check_no_tables();
     check_null_args();
+    check_scope("eh_seh.bin", 0x1000u, 0x1004u);
+    check_scope("eh_fh3.bin", 0x103Cu, 0x1043u);
+    check_scope("eh_fh4.bin", 0x1033u, 0x103Au);
     return re_test_report("names");
 }

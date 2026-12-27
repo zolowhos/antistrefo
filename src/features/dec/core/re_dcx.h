@@ -20,6 +20,7 @@ extern "C" {
 #include "features/dec/re_dc_proto.h"
 #include "features/dec/re_decompile.h"
 #include "features/dec/re_ir.h"
+#include "features/flow/ptr/re_ptrcall.h"
 #include "utils/mem/re_arena.h"
 #include "utils/mem/re_vec.h"
 #include "utils/text/re_strbuf.h"
@@ -245,6 +246,7 @@ typedef struct dx_fn {
     re_code_t *code;
     re_arena_t *a;
     re_vec_t insns; // re_insn_t, ascending by address
+    re_vec_t ptrs;
     uint16_t *nops; // ops each instruction lowered to
     re_ir_func_t ir;
     dx_block_t *b;
@@ -289,6 +291,8 @@ const dx_sum_t *dx_summary(const dx_fn_t *x, uint64_t target);
 // The prototype of the import or named function a call or jump at site reaches, when
 // the prototype tables list it.
 bool dx_proto_at(const dx_fn_t *x, uint64_t site, re_dc_proto_t *out);
+const re_xref_t *dx_ref_at(const dx_fn_t *x, uint64_t site, re_xref_t *own);
+const dx_sum_t *dx_callee_sum(const dx_fn_t *x, const re_ir_op_t *op);
 // Whether the callers read the rax this function leaves: 1 some do, 0 none of them
 // does, -1 unknown (no direct caller seen, or the address escapes).
 int dx_callers_read_rax(const dx_fn_t *x);

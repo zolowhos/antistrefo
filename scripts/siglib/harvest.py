@@ -19,13 +19,14 @@ import re
 import sys
 from collections import Counter, defaultdict
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import archive
 import build
 import coff
 import cryptolibs
 import forward
+import kernel
 import libs
 
 MIN_FIXED = 40  # bytes a cut pattern must fix
@@ -58,12 +59,14 @@ FRAME = re.compile(
     rb"|\x48\x8d\xac\x24....|\x48\x89\xe5|\x8b\xec|\x89\xe5|\x83\xec.|\x81\xec....|\x6a."
     rb"|\x68....|\x64\xa1....|\xb8....\xe8....\x48\x2b\xe0|\x44?\x0f\x29.\x24."
     rb"|\x44?\x0f\x29[\x40-\x7f].|\x44?\x0f\x29[\x80-\xbf]....|\x48\x8d\xa8....)*", re.S)
+KERNEL = {**kernel.WDK, **kernel.DRIVERS}
 SETS = (("runtime", "C and C++ runtimes", {**libs.RUNTIME, **libs.TEMPLATES}),
         ("hooks", "hooking and injection libraries", libs.HOOKS),
         ("libs", "libraries often built into the same programs", libs.COMMON),
         ("crypto", "cryptography, compression and big numbers",
-         {**libs.CRYPTO, **cryptolibs.CODECS}))
-LINKED_TABLE = {**libs.RUNTIME, **libs.CRYPTO}
+         {**libs.CRYPTO, **cryptolibs.CODECS}),
+        ("kernel", "Windows Driver Kit and kernel mode libraries", KERNEL))
+LINKED_TABLE = {**libs.RUNTIME, **libs.CRYPTO, **kernel.WDK}
 INSTALLED = "@installed"  # marks a row that was read out of a library file
 CXXFILT = next((p for p in (r"C:\msys64\ucrt64\bin\c++filt.exe",) if os.path.isfile(p)), "")
 
@@ -225,14 +228,20 @@ def usable(name: str) -> bool:
     return len(name) <= 120 and not re.search(r"[`'#]|^fallbackMethod$|\.(cold|part)|<lambda|\$|(?<!:):(?!:)", name)
 
 
+def order(row):
+    module = row[0].split("@")[0]
+    return module in KERNEL, module, row[1], row[2]
+
+
 def write(path: str, title: str, table: dict, got: dict[str, set]) -> None:
     lines = [f"# {os.path.basename(path)} - {title}",
              "# Module: data (text).",
              "# Owns: opening bytes of functions, read out of real object files.",
              "# Depends: scripts/siglib. Provenance and limits are in docs/flirt-signatures.md."]
-    for module in table:
+    for module, lib in table.items():
+        label = lib.root if module in kernel.DRIVERS else module
         for name, pat in sorted(got.get(module, ())):
-            lines.append(f"{name} : {module} : {pat}")
+            lines.append(f"{name} : {label} : {pat}")
     with open(path, "w", newline="\n", encoding="ascii") as fh:
         fh.write("\n".join(lines) + "\n")
 
@@ -251,18 +260,20 @@ def main() -> int:
     rows = load(work) | load_linked(work, CXXFILT)
     openings, same = Openings(rows), twins(rows)
     got, tally, taken = {a: defaultdict(set) for a in ("x64", "x86")}, defaultdict(Counter), {}
-    for row in sorted(rows, key=lambda r: (r[0].split("@")[0], r[1], r[2])):
+    for row in sorted(rows, key=order):
         lib, name, tokens, _, arch = row
         module = lib.split("@")[0]
         ready = lib.endswith(INSTALLED)
-        own = (LINKED_TABLE if ready else build.TABLE)[module].own
-        if not re.fullmatch(own, name):
+        source = (LINKED_TABLE if ready else build.TABLE)[module]
+        if not re.fullmatch(source.own, name):
             tally[module]["not its own"] += 1
             continue
         if not usable(name) or name in same:
             tally[module]["unusable name"] += 1
             continue
         rule = COMPILED if not ready else RUNTIME if module in libs.RUNTIME else LINKED
+        if ready and source.whole:
+            rule = replace(COMPILED, whole=source.whole)
         head, why = cut(row, rule, openings)
         pat = text(head) if head else ""
         if pat in drop:

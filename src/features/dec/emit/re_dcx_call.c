@@ -39,9 +39,12 @@ static const char *name_of_target(dx_em_t *e, uint64_t target) {
 // site, a recovered function, or the indirect target expression itself.
 const char *dx_callee(dx_em_t *e, const re_ir_op_t *op) {
     dx_fn_t *x = e->x;
-    const re_xref_t *xr = x->d->xrefs ? re_xref_from_at(x->d->xrefs, e->va, 0) : NULL;
+    re_xref_t own;
+    const re_xref_t *xr = dx_ref_at(x, e->va, &own);
     if (xr && xr->name.n && (xr->flags & (RE_XRF_IMPORT | RE_XRF_EXPORT)))
         return dx_text(x->a, DX_P_PRIMARY, 8, "%.*s", (int)xr->name.n, xr->name.p).s;
+    if (xr == &own)
+        return name_of_target(e, own.to);
     if (op->op == RE_OP_CALL)
         return name_of_target(e, (uint64_t)op->const_val);
     if (!op->in[0].size)
@@ -235,8 +238,7 @@ void dx_emit_call(dx_em_t *e, const re_ir_op_t *op) {
     if (known && (pr.ret == 'i' || pr.ret == 'u')) {
         v.w = v.nw = 4; // a BOOL, DWORD or NTSTATUS lives in eax
         v.sg = pr.ret == 'i';
-    } else if (op->op == RE_OP_CALL && (sm = dx_summary(x, (uint64_t)op->const_val)) != NULL &&
-               sm->has_ret && sm->ret_w && sm->ret_w < 8) {
+    } else if ((sm = dx_callee_sum(x, op)) != NULL && sm->has_ret && sm->ret_w && sm->ret_w < 8) {
         v.w = v.nw = sm->ret_w; // the callee writes only eax, ax or al
     }
     v.fx = v.mem = true;
@@ -304,9 +306,12 @@ void dx_emit_tail(dx_em_t *e, const re_ir_op_t *op) {
     dx_fn_t *x = e->x;
     unsigned n = written_args(e);
     const char *fn = "JUMPOUT";
-    const re_xref_t *xr = x->d->xrefs ? re_xref_from_at(x->d->xrefs, e->va, 0) : NULL;
+    re_xref_t own;
+    const re_xref_t *xr = dx_ref_at(x, e->va, &own);
     if (xr && xr->name.n && (xr->flags & (RE_XRF_IMPORT | RE_XRF_EXPORT))) {
         fn = dx_text(x->a, DX_P_PRIMARY, 8, "%.*s", (int)xr->name.n, xr->name.p).s;
+    } else if (xr == &own) {
+        fn = name_of_target(e, own.to);
     } else if (op->const_val) {
         fn = name_of_target(e, (uint64_t)op->const_val);
     } else if (op->in[0].size) {

@@ -13,6 +13,17 @@
 #include "utils/sys/re_config.h"
 #include "utils/sys/re_path.h"
 
+#if defined(_WIN32)
+#    include <direct.h>
+#    define make_dir(p) (void)_mkdir(p)
+#    define drop_dir(p) (void)_rmdir(p)
+#else
+#    include <unistd.h>
+#    include <sys/stat.h>
+#    define make_dir(p) (void)mkdir(p, 0777)
+#    define drop_dir(p) (void)rmdir(p)
+#endif
+
 int re_test_count = 0;
 int re_test_fail = 0;
 
@@ -52,6 +63,17 @@ static const re_pdb_field_t *find_field(const re_pdb_t *p, uint32_t owner, const
     return NULL;
 }
 
+static int guid_at(re_span_t s) {
+    for (size_t i = 0; i + 16u <= s.n; i++) {
+        unsigned n = 0;
+        while (n < 16u && s.p[i + n] == n + 1u)
+            n++;
+        if (n == 16u)
+            return (int)i;
+    }
+    return -1;
+}
+
 static bool open_fix(re_arena_t *a, re_file_t *f) {
     const char *dir = getenv("RE_FIXTURES");
     char *path;
@@ -76,7 +98,10 @@ static void check_match(re_arena_t *a, re_span_t bytes) {
     RE_CHECK(re_pdb_read(bytes, guid, 1u, true, false, NULL, a, &pdb) == RE_OK);
     RE_CHECK(pdb.status == RE_PDB_OK);
     RE_CHECK(pdb.guid[0] == 1 && pdb.guid[15] == 16);
-    RE_CHECK_EQ_U(pdb.age, 1);
+    RE_CHECK_EQ_U(pdb.age, 3);
+    RE_CHECK_EQ_U(pdb.dbi_age, 1);
+    RE_CHECK_EQ_U(RE_VEC_LEN(&pdb.publics), 1);
+    RE_CHECK_EQ_U(RE_VEC_LEN(&pdb.globals), 1);
     RE_CHECK_EQ_U(pdb.machine, 0x8664);
     foo = find_pub(&pdb, "foo");
     RE_CHECK(foo != NULL);
@@ -188,6 +213,7 @@ static void check_guid(re_arena_t *a, re_span_t bytes) {
     RE_CHECK_EQ_U(RE_VEC_LEN(&pdb.publics), 0);
     RE_CHECK(re_pdb_read(bytes, good, 99u, true, false, NULL, a, &pdb) == RE_E_MALFORMED);
     RE_CHECK_EQ_U(RE_VEC_LEN(&pdb.procs), 0);
+    RE_CHECK(re_pdb_read(bytes, good, 3u, true, false, NULL, a, &pdb) == RE_OK);
     RE_CHECK(re_pdb_read(bytes, bad, 1u, true, true, NULL, a, &pdb) == RE_OK);
     RE_CHECK(find_pub(&pdb, "foo") != NULL);
 }
@@ -213,6 +239,78 @@ static void check_find(re_arena_t *a) {
     RE_CHECK(pdb.status == RE_PDB_NOT_FOUND);
 }
 
+static void check_names_only(re_arena_t *a, re_span_t bytes) {
+    uint8_t guid[16];
+    re_pdb_t pdb;
+    fill_guid(guid, 1);
+    RE_CHECK(re_pdb_read_names(bytes, guid, 1u, true, false, NULL, a, &pdb) == RE_OK);
+    RE_CHECK(find_pub(&pdb, "foo") != NULL);
+    RE_CHECK_EQ_U(RE_VEC_LEN(&pdb.procs), 1);
+    RE_CHECK_EQ_U(RE_VEC_LEN(&pdb.globals), 0);
+    RE_CHECK_EQ_U(RE_VEC_LEN(&pdb.locals), 0);
+    RE_CHECK_EQ_U(RE_VEC_LEN(&pdb.types), 0);
+}
+
+static bool put_file(const char *path, re_span_t s, int flip) {
+    FILE *f = fopen(path, "wb");
+    size_t n = 0;
+    if (!f)
+        return false;
+    for (; n < s.n; n++) {
+        if (fputc(s.p[n] ^ ((int)n == flip ? 0xFF : 0), f) == EOF)
+            break;
+    }
+    return fclose(f) == 0 && n == s.n;
+}
+
+static bool find_with(re_arena_t *a, re_config_t *cfg, const char *stated, const char *dir1,
+                      const char *dir2, re_pdb_t *pdb) {
+    re_pdb_where_t w;
+    re_image_t im;
+    re_str_t dirs[2] = {re_str(dir1), re_str(dir2 ? dir2 : dir1)};
+    memset(&im, 0, sizeof(im));
+    memset(&w, 0, sizeof(w));
+    re_config_init(cfg);
+    for (int i = 0; i < 2; i++)
+        RE_CHECK(RE_VEC_PUSH(&cfg->search_paths, a, dirs[i]));
+    fill_guid(im.pdb.guid, 1);
+    im.pdb.age = 1;
+    im.pdb.path = re_str(stated);
+    im.pdb.present = true;
+    w.binary_path = "C:/no/such/foo.exe";
+    w.cfg = cfg;
+    w.names_only = true;
+    return re_pdb_load(&w, &im, a, pdb) == RE_OK;
+}
+
+static void check_folders(re_arena_t *a, re_span_t bytes) {
+    static const char kId[] = "re_test_sym/tiny.msf/0403020106050807090A0B0C0D0E0F101";
+    const char *dir = getenv("RE_FIXTURES");
+    char *file = re_path_join(a, kId, "tiny.msf");
+    re_config_t cfg;
+    re_pdb_t pdb;
+    make_dir("re_test_sym");
+    make_dir("re_test_sym/tiny.msf");
+    make_dir(kId);
+    make_dir("re_test_old");
+    RE_CHECK(file && put_file(file, bytes, -1));
+    RE_CHECK(put_file("re_test_old/tiny.msf", bytes, guid_at(bytes)));
+    RE_CHECK(find_with(a, &cfg, "X:/gone/tiny.msf", "re_test_sym", NULL, &pdb));
+    RE_CHECK(find_pub(&pdb, "foo") != NULL);
+    RE_CHECK(!find_with(a, &cfg, "X:/gone/tiny.msf", "re_test_old", NULL, &pdb));
+    RE_CHECK(pdb.status == RE_PDB_MISMATCH);
+    RE_CHECK_EQ_U(RE_VEC_LEN(&pdb.publics), 0);
+    RE_CHECK(find_with(a, &cfg, "X:/gone/tiny.msf", "re_test_old", dir, &pdb));
+    RE_CHECK(!find_with(a, &cfg, "X:/gone/..", "re_test_sym", NULL, &pdb));
+    RE_CHECK(pdb.status == RE_PDB_NOT_FOUND);
+    remove(file);
+    remove("re_test_old/tiny.msf");
+    drop_dir("re_test_old");
+    drop_dir(kId);
+    drop_dir("re_test_sym/tiny.msf");
+    drop_dir("re_test_sym");
+}
+
 int main(void) {
     re_arena_t a;
     re_file_t f;
@@ -223,6 +321,8 @@ int main(void) {
         check_match(&a, f.whole);
         check_torn(&a, &f);
         check_guid(&a, f.whole);
+        check_names_only(&a, f.whole);
+        check_folders(&a, f.whole);
         re_file_close(&f);
     }
     check_find(&a);

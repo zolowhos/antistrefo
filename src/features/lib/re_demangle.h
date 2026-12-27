@@ -44,6 +44,8 @@ bool re_demangle_itanium(re_arena_t *a, const char *sym, size_t n, re_str_t *out
 // ?AV and ?AU type encodings.
 bool re_demangle_msvc(re_arena_t *a, const char *sym, size_t n, re_str_t *out);
 
+bool re_demangle_msvc_name(re_arena_t *a, const char *sym, size_t n, re_str_t *out);
+
 // Rust, both spellings. The v0 scheme (_R...) is read directly, with the crate and impl
 // disambiguators dropped because a reader needs the path rather than the identity of the
 // crate instance that produced it. The legacy scheme (_ZN...17h<hash>E) is the Itanium

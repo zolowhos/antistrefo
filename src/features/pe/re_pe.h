@@ -174,6 +174,7 @@ enum {
     RE_PE_DD_SECURITY = 4,
     RE_PE_DD_DEBUG = 6,
     RE_PE_DD_TLS = 9,
+    RE_PE_DD_LOAD_CONFIG = 10,
     RE_PE_DD_IAT = 12,
     RE_PE_DD_DELAY = 13,
 };

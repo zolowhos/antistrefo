@@ -162,6 +162,13 @@ and nothing has to be loaded. There is one file per set and processor, such as
 | libs | imgui | 1462 | 14879 | 34e18a4, v1.89.9, v1.90.9, v1.91.9b |
 | libs | zlib | 164 | 1198 | 3a4e515, v1.2.11, v1.2.13, v1.3.1 |
 | libs | lua | 1179 | 7788 | v5.1.1, v5.3.6, v5.4.6 |
+| kernel | kcrt | 335 | 485 | the WDK's C runtime and stack cookie libraries, 10.0.26100 and 10.0.28000 |
+| kernel | wdk | 275 | 385 | its other static libraries: safe strings, wdmsec, aux_klib, USB, the arbiter and more |
+| kernel | rdbss | 350 | 598 | its redirector libraries, rdbsslib and rxce |
+| kernel | wdf | 7 | 18 | the startup code KMDF links into a driver, 1.15 to 1.35 |
+| kernel | blackbone | 124 | 373 | the driver in 5ede6ce, x64 only |
+| kernel | hooklib | 67 | 326 | 2b1038c, compiled for the kernel |
+| kernel | zydis | 196 | 1238 | 4dccded, compiled for the kernel |
 
 The runtime set, and the crypto rows that say MSYS2, are read out of the static libraries a
 toolchain installs. A linker copies functions out of those files unchanged, so the patterns
@@ -174,6 +181,12 @@ Visual Studio Installer downloads, listed with their hashes in Microsoft's relea
 Unpacked under `<work>/vc/<version>/lib/<arch>`, they are read like an installed toolset.
 They are covered by the Visual Studio licence and are not part of this repository; only the
 patterns read out of them are.
+
+The kernel set comes from an installed WDK. Its static libraries are read like a runtime, and
+the three projects are compiled with `/kernel` and the flags of a WDK project; `kernel.py`
+holds both lists. The WDKs read here have no 32 bit libraries besides KMDF's, so a 32 bit
+driver gets names from that and from HookLib and Zydis only. Where a runtime library has the
+same bytes, the name keeps the runtime's module.
 
 ### How they were made
 
@@ -264,6 +277,23 @@ MinHook, and of the exports it had a pattern for it matched:
 | Lua 5.3.0, x64 and x86, MSVC 14.16 | 0 of 131 |
 | zlib, x86 MinGW | 0 of 97 |
 | MinHook 1.3.2 and 1.3.3, x64 debug builds, MSVC 9.0 to 14.1 | none of its functions |
+
+The kernel set was asked separately, before the rest of the program was built with it:
+
+| Check | Functions | Named | Wrong |
+|---|---|---|---|
+| Blackbone's driver, HookLib and Zydis, x64, final settings | 908 | 405 | 0 |
+| HookLib and Zydis, x86, final settings | 648 | 354 | 0 |
+| 2,400 user mode Windows files, all but `kcrt` | 2,658,937 | | 0 after 13 patterns were dropped |
+| 12 files of 32 bit Windows | 102,829 | | 0 |
+
+Export tables and two file system drivers gave 8 more patterns away, among them `_makepath`
+for `_wmakepath`, and those are dropped as well. Of the 203 exports the set names now, none is
+wrong, which only says that those are gone. On 483 kernel files of one Windows 11 machine the
+named functions went from 766 to 4,771 of 256,781. Most of them are the C runtime, and without
+symbols nobody has checked each one. User mode code has the same safe string functions under
+other names, `StringCbCopyW` for `RtlStringCbCopyW`, so the patterns that fired there are
+dropped and some of those functions stay unnamed in drivers.
 
 So a name is good evidence that a library is there, and a missing name is no evidence that
 it is not. Code that comes ready made, the C runtime above all, is recognised far better

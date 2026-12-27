@@ -169,6 +169,9 @@ static void test_escape_out(re_arena_t *a) {
     re_strbuf_init(&b, a);
     re_jr_escape(&b, re_str(""));
     RE_CHECK(re_str_eq_cstr(re_strn(b.p, b.len), "\"\""));
+    re_strbuf_init(&b, a);
+    re_jr_escape(&b, re_str("H\x89\\$\xC3\xA9\xE2\x82"));
+    RE_CHECK(re_str_eq_cstr(re_strn(b.p, b.len), "\"H\\u0089\\\\$\xC3\xA9\\u00e2\\u0082\""));
 }
 
 static void test_switch(void) {

@@ -51,11 +51,33 @@ static uint32_t volatile_mask(const dx_fn_t *x) {
     return m;
 }
 
+const re_xref_t *dx_ref_at(const dx_fn_t *x, uint64_t site, re_xref_t *own) {
+    const re_ptrsite_t *s = re_ptrcall_at(&x->ptrs, site);
+    if (!s || !re_ptrsite_known(s))
+        return x->d->xrefs ? re_xref_from_at(x->d->xrefs, site, 0) : NULL;
+    memset(own, 0, sizeof(*own));
+    own->from = site;
+    own->to = s->to;
+    own->kind = RE_XR_CALL;
+    own->flags = s->name.n ? RE_XRF_IMPORT : RE_XRF_CODE;
+    own->name = s->name;
+    return own;
+}
+
+const dx_sum_t *dx_callee_sum(const dx_fn_t *x, const re_ir_op_t *op) {
+    const re_ptrsite_t *s = re_ptrcall_at(&x->ptrs, op->addr);
+    uint64_t to = op->op == RE_OP_CALLIND ? 0 : (uint64_t)op->const_val;
+    if (s && re_ptrsite_known(s))
+        to = s->name.n ? 0 : s->to;
+    return to ? dx_summary(x, to) : NULL;
+}
+
 // The register arguments of one call: the highest argument register written since the
 // previous call in this block decides how many, and an import whose prototype is known
 // overrides that guess.
 bool dx_proto_at(const dx_fn_t *x, uint64_t site, re_dc_proto_t *out) {
-    const re_xref_t *xr = x->d->xrefs ? re_xref_from_at(x->d->xrefs, site, 0) : NULL;
+    re_xref_t own;
+    const re_xref_t *xr = dx_ref_at(x, site, &own);
     if (!xr)
         return false;
     if (xr->name.n)
@@ -74,7 +96,7 @@ int dx_tail_nargs(const dx_fn_t *x, const re_ir_op_t *op) {
     unsigned n;
     if (dx_proto_at(x, op->addr, &pr))
         n = pr.nargs;
-    else if (op->const_val && (sm = dx_summary(x, (uint64_t)op->const_val)) != NULL)
+    else if ((sm = dx_callee_sum(x, op)) != NULL)
         n = sm->nparams;
     else
         return -1;
@@ -87,7 +109,7 @@ static uint8_t call_arity(const dx_fn_t *x, const re_ir_op_t *op, uint32_t wrote
     if (dx_proto_at(x, op->addr, &pr))
         return (uint8_t)(pr.nargs < dx_max_reg_args(x) ? pr.nargs : dx_max_reg_args(x));
     // A direct call to a function this image contains takes what that body reads.
-    const dx_sum_t *sm = op->op == RE_OP_CALL ? dx_summary(x, (uint64_t)op->const_val) : NULL;
+    const dx_sum_t *sm = dx_callee_sum(x, op);
     if (sm)
         return sm->nstk ? (uint8_t)dx_max_reg_args(x) : sm->nparams;
     for (unsigned p = 0; p < dx_max_reg_args(x); p++)

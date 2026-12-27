@@ -45,13 +45,13 @@ typedef struct {
     size_t n_pdata_hit;   // functions starting exactly where the table says
     size_t n_edges;       // CFG edges over the sampled functions
     size_t n_edges_ok;    // edges landing on a known block or a declared exit
-    size_t n_calls;       // call references the xref pass indexed
+    size_t n_calls;       // call references that state their target
     size_t n_calls_named; // call targets carrying a name of any provenance
     size_t n_insns;       // instructions measured for lowering coverage
     size_t n_lowered;     // of those, ones the arch lowered to at least one op
-    size_t n_indirect;    // unresolved transfers plus the tables and virtual
-                          // calls that resolve some
-    size_t n_indirect_ok; // of those, the dispatches and calls recovered
+    size_t n_indirect;    // transfers through a pointer, each address once, with the
+                          // calls a control flow guard helper makes for its caller
+    size_t n_indirect_ok; // of those, the ones whose target is known
     double score;         // the composite, 0 to 100
 } re_score_t;
 

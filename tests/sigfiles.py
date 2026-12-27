@@ -77,7 +77,7 @@ def main() -> int:
     for line in bad[:20]:
         print(line)
     print(f"{len(files)} files, {len(bad)} problems")
-    return 1 if bad or len(files) != 8 else 0
+    return 1 if bad or len(files) != 10 else 0
 
 
 if __name__ == "__main__":

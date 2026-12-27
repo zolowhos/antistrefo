@@ -74,9 +74,10 @@ static void thunk_site(re_ir_func_t *f, re_ir_op_t *call, re_flow_stat_t *st) {
 
 // One indirect call. A rip relative call through a data slot is the form both
 // the loader and the vtables produce, and the slot's contents name the target:
-// an internal one resolves, an import slot reads as zero before the loader has
-// run and stays an honest indirect. Requiring the target to be recovered code
-// keeps a junk slot from being reported as a call into nowhere.
+// an internal one resolves. An import slot stays an honest indirect whatever it
+// holds: a delay loaded one points at its loader stub until the first call.
+// Requiring the target to be recovered code keeps a junk slot from being
+// reported as a call into nowhere.
 static void callind_site(re_code_t *c, re_ir_op_t *op, re_flow_stat_t *st) {
     re_insn_t insn;
     uint64_t target;
@@ -85,6 +86,8 @@ static void callind_site(re_code_t *c, re_ir_op_t *op, re_flow_stat_t *st) {
     if (!re_code_insn(c, op->addr, &insn))
         return;
     if (!insn.is_call || insn.has_target || !insn.is_mem || !insn.rip_rel)
+        return;
+    if (re_image_import_slot(c->image, insn.mem))
         return;
     if (!read_u64(c, insn.mem, &target) || !target)
         return;

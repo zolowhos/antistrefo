@@ -13,8 +13,7 @@
 
 void re_pdb_init(re_pdb_t *p) {
     memset(p, 0, sizeof(*p));
-    p->pub_stream = 0xFFFFu;
-    p->glob_stream = 0xFFFFu;
+    p->rec_stream = 0xFFFFu;
     re_vec_init(&p->publics, sizeof(re_pdb_pub_t));
     re_vec_init(&p->procs, sizeof(re_pdb_proc_t));
     re_vec_init(&p->locals, sizeof(re_pdb_local_t));
@@ -54,13 +53,16 @@ static bool read_info(const re_msf_t *m, const re_msf_stream_t *st, uint32_t n, 
         if (!re_msf_u8(m, s, 12u + (uint32_t)i, &out->guid[i]))
             return false;
     }
+    out->dbi_age = out->age;
+    if (n > 3u && st[3].size >= 64u)
+        re_msf_u32(m, &st[3], 8, &out->dbi_age);
     return true;
 }
 
 static bool guid_ok(const re_pdb_t *p, const uint8_t *guid, uint32_t age, bool check, bool force) {
     if (!check || !guid || force)
         return true;
-    if (p->age != age)
+    if (p->age != age && p->dbi_age != age)
         return false;
     return memcmp(p->guid, guid, 16) == 0;
 }
@@ -102,26 +104,25 @@ static void apply_image(re_image_t *im, re_arena_t *a, const re_pdb_t *p) {
 static void read_body(const re_msf_t *m, re_msf_stream_t *st, uint32_t n, re_image_t *im,
                       re_arena_t *a, re_pdb_t *out) {
     size_t i;
-    if (n > 2u)
+    if (n > 2u && !out->names_only)
         re_tpi_read(m, &st[2], a, out);
-    if (n > 4u)
+    if (n > 4u && !out->names_only)
         re_tpi_read(m, &st[4], a, out);
     if (n > 3u)
         re_dbi_read(m, &st[3], a, out);
-    if (out->pub_stream != 0xFFFFu && out->pub_stream < n)
-        re_syms_publics(m, &st[out->pub_stream], im, a, out);
-    if (out->glob_stream != 0xFFFFu && out->glob_stream < n)
-        re_syms_globals(m, &st[out->glob_stream], im, a, out);
+    if (out->rec_stream != 0xFFFFu && out->rec_stream < n)
+        re_syms_records(m, &st[out->rec_stream], im, a, out);
     for (i = 0; i < RE_VEC_LEN(&out->mods); i++) {
         const re_pdb_mod_t *mod = RE_VEC_PTR(&out->mods, re_pdb_mod_t, i);
         if (mod->stream != 0xFFFFu && mod->stream < n)
-            re_syms_module(m, &st[mod->stream], im, a, out);
+            re_syms_module(m, &st[mod->stream], mod->sym_bytes, im, a, out);
     }
-    apply_image(im, a, out);
+    if (!out->names_only)
+        apply_image(im, a, out);
 }
 
-re_err_code_t re_pdb_read(re_span_t bytes, const uint8_t *expect_guid, uint32_t expect_age,
-                          bool check_id, bool force, re_image_t *im, re_arena_t *a, re_pdb_t *out) {
+static re_err_code_t read_as(re_span_t bytes, const uint8_t *guid, uint32_t age, bool check,
+                             bool force, bool names, re_image_t *im, re_arena_t *a, re_pdb_t *out) {
     re_msf_t msf;
     re_msf_stream_t *st = NULL;
     uint32_t n = 0;
@@ -132,14 +133,26 @@ re_err_code_t re_pdb_read(re_span_t bytes, const uint8_t *expect_guid, uint32_t 
         out->status = RE_PDB_BAD;
         return RE_E_MALFORMED;
     }
-    if (!guid_ok(out, expect_guid, expect_age, check_id, force)) {
+    if (!guid_ok(out, guid, age, check, force)) {
         re_pdb_init(out);
         out->status = RE_PDB_MISMATCH;
         return RE_E_MALFORMED;
     }
+    out->names_only = names;
     read_body(&msf, st, n, im, a, out);
     out->status = RE_PDB_OK;
     return RE_OK;
+}
+
+re_err_code_t re_pdb_read(re_span_t bytes, const uint8_t *expect_guid, uint32_t expect_age,
+                          bool check_id, bool force, re_image_t *im, re_arena_t *a, re_pdb_t *out) {
+    return read_as(bytes, expect_guid, expect_age, check_id, force, false, im, a, out);
+}
+
+re_err_code_t re_pdb_read_names(re_span_t bytes, const uint8_t *expect_guid, uint32_t expect_age,
+                                bool check_id, bool force, re_image_t *im, re_arena_t *a,
+                                re_pdb_t *out) {
+    return read_as(bytes, expect_guid, expect_age, check_id, force, true, im, a, out);
 }
 
 void re_pdb_emit(re_jw_t *w, const re_pdb_t *p) {
